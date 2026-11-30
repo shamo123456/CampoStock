@@ -12,11 +12,12 @@ Aplicación Android de demostración para gestión de inventario y pedidos B2B e
 
 ## Tecnologías
 
-CampoStock usa Kotlin, Jetpack Compose, ViewModel/StateFlow, Room, Retrofit, OkHttp,
+CampoStock usa Kotlin, Jetpack Compose, Navigation Compose, ViewModel/StateFlow, Room, Retrofit, OkHttp,
 Supabase Auth opcional, DataStore cifrado y GitHub Actions.
 
 La estructura separa `:core:domain` (modelos, repositorios y casos de uso) de `:core:data`
-(Room y repositorios locales); `:app` contiene actualmente la navegación y presentación.
+(Room y repositorios locales). `:app` coordina la navegación con rutas tipadas.
+`:feature:catalog` contiene el catálogo y `:core:ui` comparte el tema y formato monetario.
 `:core:network` implementa Supabase Auth y `:core:security` guarda la sesión cifrada con una
 clave de Android Keystore. El catálogo y los pedidos se guardan localmente. Al guardar un
 pedido se comprueba el stock. Al aprobarlo se vuelve a comprobar y se descuenta en la misma
