@@ -6,23 +6,43 @@ import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderLine
 import com.campostock.domain.model.OrderStatus
+import com.campostock.domain.model.OrderWriteResult
 import com.campostock.domain.model.Product
 import com.campostock.domain.model.UserRole
 import com.campostock.domain.repository.InventoryRepository
 import com.campostock.domain.repository.OrdersRepository
+import com.campostock.domain.usecase.DecideOrderUseCase
 import com.campostock.domain.usecase.ObserveOrdersUseCase
 import com.campostock.domain.usecase.ObserveProductsUseCase
+import com.campostock.domain.usecase.SubmitOrderUseCase
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 class CampoStockViewModel(
     private val inventoryRepository: InventoryRepository,
-    private val ordersRepository: OrdersRepository,
+    ordersRepository: OrdersRepository,
     private val seedData: suspend () -> Unit
 ) : ViewModel() {
     data class CartLine(val product: Product, val quantity: Int)
+
+    data class OrderActionsUiState(
+        val saving: Boolean = false,
+        val decidingOrderIds: Set<String> = emptySet()
+    )
+
+    sealed interface OrderEvent {
+        data object Saved : OrderEvent
+        data class Message(val text: String) : OrderEvent
+    }
+
+    private val submitOrder = SubmitOrderUseCase(ordersRepository)
+    private val decideOrder = DecideOrderUseCase(ordersRepository)
 
     private val _products = MutableStateFlow<List<Product>>(emptyList())
     val products: StateFlow<List<Product>> = _products.asStateFlow()
@@ -35,6 +55,12 @@ class CampoStockViewModel(
 
     private val _cart = MutableStateFlow<Map<String, CartLine>>(emptyMap())
     val cart: StateFlow<Map<String, CartLine>> = _cart.asStateFlow()
+
+    private val _orderActions = MutableStateFlow(OrderActionsUiState())
+    val orderActions: StateFlow<OrderActionsUiState> = _orderActions.asStateFlow()
+
+    private val _orderEvents = Channel<OrderEvent>(Channel.BUFFERED)
+    val orderEvents = _orderEvents.receiveAsFlow()
 
     init {
         viewModelScope.launch { seedData() }
@@ -57,58 +83,125 @@ class CampoStockViewModel(
     }
 
     fun updateOrderStatus(orderId: String, status: OrderStatus) {
-        viewModelScope.launch { ordersRepository.updateStatus(orderId, status) }
+        val role = _role.value
+        if (orderId in _orderActions.value.decidingOrderIds) return
+        _orderActions.value = _orderActions.value.copy(
+            decidingOrderIds = _orderActions.value.decidingOrderIds + orderId
+        )
+        viewModelScope.launch {
+            try {
+                when (val result = decideOrder(orderId, status, role)) {
+                    OrderWriteResult.Success -> showOrderMessage(
+                        if (status == OrderStatus.APPROVED) {
+                            "Pedido aprobado. Se descontó el stock."
+                        } else {
+                            "Pedido rechazado."
+                        }
+                    )
+
+                    else -> showOrderMessage(result.message())
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                showOrderMessage("No se pudo actualizar el pedido. Inténtalo de nuevo.")
+            } finally {
+                _orderActions.value = _orderActions.value.copy(
+                    decidingOrderIds = _orderActions.value.decidingOrderIds - orderId
+                )
+            }
+        }
     }
 
     fun adjustStock(sku: String, difference: Int) {
+        if (_role.value != UserRole.ADMIN) return
         viewModelScope.launch { inventoryRepository.adjustStock(sku, difference) }
     }
 
     fun addToCart(product: Product) {
+        if (_role.value != UserRole.SELLER || _orderActions.value.saving) return
+        val latestProduct = _products.value.firstOrNull { it.sku == product.sku } ?: product
         val current = _cart.value.toMutableMap()
-        val existing = current[product.sku]
-        val nextQuantity = (existing?.quantity ?: 0) + 1
-        if (nextQuantity <= product.stock) current[product.sku] = CartLine(product, nextQuantity)
+        val quantity = current[product.sku]?.quantity ?: 0
+        if (quantity >= latestProduct.stock) {
+            showOrderMessage("No hay más unidades disponibles de ${latestProduct.name}.")
+            return
+        }
+        current[product.sku] = CartLine(latestProduct, quantity + 1)
         _cart.value = current
     }
 
     fun updateCartQuantity(sku: String, quantity: Int) {
+        if (_role.value != UserRole.SELLER || _orderActions.value.saving) return
         val current = _cart.value.toMutableMap()
         val line = current[sku] ?: return
+        val latestProduct = _products.value.firstOrNull { it.sku == sku } ?: line.product
         if (quantity <= 0) {
             current.remove(sku)
-        } else if (quantity <= line.product.stock) {
-            current[sku] = line.copy(quantity = quantity)
+        } else if (quantity < line.quantity || quantity <= latestProduct.stock) {
+            current[sku] = CartLine(latestProduct, quantity)
+        } else {
+            showOrderMessage("No hay más unidades disponibles de ${latestProduct.name}.")
+            return
         }
         _cart.value = current
     }
 
-    fun submitDemoOrder(customer: Customer, onSaved: () -> Unit) {
+    fun submitDemoOrder(customer: Customer) {
+        if (_orderActions.value.saving) return
+        val role = _role.value
         val lines = _cart.value.values.toList()
         if (lines.isEmpty()) return
+        _orderActions.value = _orderActions.value.copy(saving = true)
         viewModelScope.launch {
-            val idSuffix = System.currentTimeMillis().toString().takeLast(5)
-            ordersRepository.saveOrder(
-                Order(
-                    id = "PED-$idSuffix",
-                    customer = customer,
-                    sellerName = "Alex Rivera",
-                    createdAtEpochMillis = System.currentTimeMillis(),
-                    status = OrderStatus.PENDING_APPROVAL,
-                    lines = lines.map {
-                        OrderLine(
-                            it.product.sku,
-                            it.product.name,
-                            it.quantity,
-                            it.product.priceInCents
-                        )
-                    },
-                    totalInCents = lines.sumOf { it.product.priceInCents * it.quantity },
-                    pendingSync = true
+            try {
+                val result = submitOrder(
+                    Order(
+                        id = "PED-${UUID.randomUUID()}",
+                        customer = customer,
+                        sellerName = "Alex Rivera",
+                        createdAtEpochMillis = System.currentTimeMillis(),
+                        status = OrderStatus.PENDING_APPROVAL,
+                        lines = lines.map {
+                            OrderLine(
+                                it.product.sku,
+                                it.product.name,
+                                it.quantity,
+                                it.product.priceInCents
+                            )
+                        },
+                        totalInCents = lines.sumOf { it.product.priceInCents * it.quantity },
+                        pendingSync = true
+                    ),
+                    role
                 )
-            )
-            _cart.value = emptyMap()
-            onSaved()
+                if (result == OrderWriteResult.Success) {
+                    _cart.value = emptyMap()
+                    _orderEvents.send(OrderEvent.Saved)
+                } else {
+                    showOrderMessage(result.message())
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                showOrderMessage("No se pudo guardar el pedido. Inténtalo de nuevo.")
+            } finally {
+                _orderActions.value = _orderActions.value.copy(saving = false)
+            }
         }
+    }
+
+    private fun showOrderMessage(message: String) {
+        _orderEvents.trySend(OrderEvent.Message(message))
+    }
+
+    private fun OrderWriteResult.message(): String = when (this) {
+        OrderWriteResult.Success -> "Pedido guardado."
+        OrderWriteResult.Forbidden -> "Tu rol actual no permite esta operación."
+        OrderWriteResult.InvalidOrder -> "Revisa los datos y las cantidades del pedido."
+        OrderWriteResult.AlreadyExists -> "El pedido ya existe. Intenta guardarlo de nuevo."
+        OrderWriteResult.NoLongerPending -> "Este pedido ya no está pendiente de aprobación."
+        is OrderWriteResult.InsufficientStock ->
+            "Stock insuficiente para $sku ($available disponibles)."
     }
 }

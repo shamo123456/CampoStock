@@ -38,7 +38,7 @@ jobs:
         run: ./gradlew ktlintCheck
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew :core:domain:test testDebugUnitTest
 
       - name: Prepare release signing key
         id: signing
