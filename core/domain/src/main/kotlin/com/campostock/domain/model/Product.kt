@@ -9,5 +9,5 @@ data class Product(
     val priceInCents: Long,
     val stock: Int,
     val warehouse: String,
-    val emoji: String,
+    val emoji: String
 )

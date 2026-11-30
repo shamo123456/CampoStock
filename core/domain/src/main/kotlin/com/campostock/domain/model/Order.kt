@@ -6,7 +6,7 @@ data class OrderLine(
     val sku: String,
     val productName: String,
     val quantity: Int,
-    val unitPriceInCents: Long,
+    val unitPriceInCents: Long
 )
 
 data class Customer(
@@ -15,7 +15,7 @@ data class Customer(
     val taxId: String,
     val address: String,
     val district: String,
-    val phone: String,
+    val phone: String
 )
 
 data class Order(
@@ -26,5 +26,5 @@ data class Order(
     val status: OrderStatus,
     val lines: List<OrderLine>,
     val totalInCents: Long,
-    val pendingSync: Boolean,
+    val pendingSync: Boolean
 )

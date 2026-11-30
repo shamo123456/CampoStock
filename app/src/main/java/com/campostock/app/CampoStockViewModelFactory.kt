@@ -1,4 +1,4 @@
-package com.example.evp3_proyectointegrador
+package com.campostock.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,7 +8,7 @@ import com.campostock.domain.repository.OrdersRepository
 class CampoStockViewModelFactory(
     private val inventory: InventoryRepository,
     private val orders: OrdersRepository,
-    private val seedData: suspend () -> Unit,
+    private val seedData: suspend () -> Unit
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {

@@ -19,7 +19,7 @@ data class OrderRecord(
     val createdAtEpochMillis: Long,
     val status: String,
     val totalInCents: Long,
-    val pendingSync: Boolean,
+    val pendingSync: Boolean
 )
 
 @Entity(tableName = "order_lines", indices = [Index("orderId")])
@@ -29,11 +29,11 @@ data class OrderLineRecord(
     val sku: String,
     val productName: String,
     val quantity: Int,
-    val unitPriceInCents: Long,
+    val unitPriceInCents: Long
 )
 
 data class OrderWithLines(
     @Embedded val order: OrderRecord,
     @Relation(parentColumn = "id", entityColumn = "orderId")
-    val lines: List<OrderLineRecord>,
+    val lines: List<OrderLineRecord>
 )

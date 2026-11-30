@@ -12,7 +12,9 @@ interface CampoStockDao {
     @Query("SELECT * FROM products ORDER BY name")
     fun observeProducts(): Flow<List<ProductRecord>>
 
-    @Query("SELECT * FROM products WHERE name LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' ORDER BY name")
+    @Query(
+        "SELECT * FROM products WHERE name LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' ORDER BY name"
+    )
     suspend fun searchProducts(query: String): List<ProductRecord>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

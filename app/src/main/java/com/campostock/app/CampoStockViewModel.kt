@@ -1,9 +1,9 @@
-package com.example.evp3_proyectointegrador
+package com.campostock.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.campostock.domain.model.Order
 import com.campostock.domain.model.Customer
+import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderLine
 import com.campostock.domain.model.OrderStatus
 import com.campostock.domain.model.Product
@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 class CampoStockViewModel(
     private val inventoryRepository: InventoryRepository,
     private val ordersRepository: OrdersRepository,
-    private val seedData: suspend () -> Unit,
+    private val seedData: suspend () -> Unit
 ) : ViewModel() {
     data class CartLine(val product: Product, val quantity: Int)
 
@@ -38,11 +38,23 @@ class CampoStockViewModel(
 
     init {
         viewModelScope.launch { seedData() }
-        viewModelScope.launch { ObserveProductsUseCase(inventoryRepository)().collect { _products.value = it } }
-        viewModelScope.launch { ObserveOrdersUseCase(ordersRepository)().collect { _orders.value = it } }
+        viewModelScope.launch {
+            ObserveProductsUseCase(inventoryRepository)().collect {
+                _products.value =
+                    it
+            }
+        }
+        viewModelScope.launch {
+            ObserveOrdersUseCase(ordersRepository)().collect {
+                _orders.value =
+                    it
+            }
+        }
     }
 
-    fun selectRole(role: UserRole) { _role.value = role }
+    fun selectRole(role: UserRole) {
+        _role.value = role
+    }
 
     fun updateOrderStatus(orderId: String, status: OrderStatus) {
         viewModelScope.launch { ordersRepository.updateStatus(orderId, status) }
@@ -63,8 +75,11 @@ class CampoStockViewModel(
     fun updateCartQuantity(sku: String, quantity: Int) {
         val current = _cart.value.toMutableMap()
         val line = current[sku] ?: return
-        if (quantity <= 0) current.remove(sku)
-        else if (quantity <= line.product.stock) current[sku] = line.copy(quantity = quantity)
+        if (quantity <= 0) {
+            current.remove(sku)
+        } else if (quantity <= line.product.stock) {
+            current[sku] = line.copy(quantity = quantity)
+        }
         _cart.value = current
     }
 
@@ -80,10 +95,17 @@ class CampoStockViewModel(
                     sellerName = "Alex Rivera",
                     createdAtEpochMillis = System.currentTimeMillis(),
                     status = OrderStatus.PENDING_APPROVAL,
-                    lines = lines.map { OrderLine(it.product.sku, it.product.name, it.quantity, it.product.priceInCents) },
+                    lines = lines.map {
+                        OrderLine(
+                            it.product.sku,
+                            it.product.name,
+                            it.quantity,
+                            it.product.priceInCents
+                        )
+                    },
                     totalInCents = lines.sumOf { it.product.priceInCents * it.quantity },
-                    pendingSync = true,
-                ),
+                    pendingSync = true
+                )
             )
             _cart.value = emptyMap()
             onSaved()
