@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "EVP3_ProyectoIntegrador"
 include(":app")
+include(":core:domain", ":core:data")

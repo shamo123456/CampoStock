@@ -3,7 +3,9 @@ package com.example.evp3_proyectointegrador
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,9 @@ import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +51,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.campostock.data.local.CampoStockDatabase
+import com.campostock.data.repository.RoomInventoryRepository
+import com.campostock.data.repository.RoomOrdersRepository
+import com.campostock.domain.model.Order
+import com.campostock.domain.model.Customer
+import com.campostock.domain.model.OrderStatus
+import com.campostock.domain.model.Product
+import com.campostock.domain.model.UserRole
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,15 +77,29 @@ private val Canvas = Color(0xFFF7F8F5)
 private val Orange = Color(0xFFE6A142)
 
 class MainActivity : ComponentActivity() {
+    private val database by lazy { CampoStockDatabase.create(applicationContext) }
+    private val inventory by lazy { RoomInventoryRepository(database) }
+    private val orders by lazy { RoomOrdersRepository(database) }
+    private val viewModel: CampoStockViewModel by viewModels {
+        CampoStockViewModelFactory(inventory, orders) {
+            inventory.seedIfEmpty()
+            orders.seedIfEmpty()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { CampoStockApp() }
+        setContent { CampoStockApp(viewModel) }
     }
 }
 
 @Composable
-private fun CampoStockApp() {
+private fun CampoStockApp(viewModel: CampoStockViewModel) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    val products by viewModel.products.collectAsStateWithLifecycle()
+    val orders by viewModel.orders.collectAsStateWithLifecycle()
+    val role by viewModel.role.collectAsStateWithLifecycle()
+    val cart by viewModel.cart.collectAsStateWithLifecycle()
     MaterialTheme(
         colorScheme = MaterialTheme.colorScheme.copy(
             primary = Green,
@@ -84,7 +112,7 @@ private fun CampoStockApp() {
     ) {
         Scaffold(
             containerColor = Canvas,
-            topBar = { CampoTopBar() },
+            topBar = { CampoTopBar { selectedTab = 4 } },
             bottomBar = {
                 NavigationBar(containerColor = Color.White) {
                     val items = listOf(
@@ -105,10 +133,11 @@ private fun CampoStockApp() {
             },
         ) { padding ->
             when (selectedTab) {
-                0 -> DashboardScreen(Modifier.padding(padding))
-                1 -> CatalogScreen(Modifier.padding(padding))
-                2 -> OrdersScreen(Modifier.padding(padding))
-                else -> ProfileScreen(Modifier.padding(padding))
+                0 -> DashboardScreen(products, orders, role, viewModel::updateOrderStatus, { selectedTab = 4 }, Modifier.padding(padding))
+                1 -> CatalogScreen(products, role, viewModel::adjustStock, viewModel::addToCart, Modifier.padding(padding))
+                2 -> OrdersScreen(orders, role, viewModel::updateOrderStatus, Modifier.padding(padding))
+                4 -> CartScreen(cart, viewModel::updateCartQuantity, { customer -> viewModel.submitDemoOrder(customer) { selectedTab = 2 } }, Modifier.padding(padding))
+                else -> ProfileScreen(role, viewModel::selectRole, Modifier.padding(padding))
             }
         }
     }
@@ -116,7 +145,7 @@ private fun CampoStockApp() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CampoTopBar() {
+private fun CampoTopBar(onCartClick: () -> Unit) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Canvas),
         title = {
@@ -135,7 +164,7 @@ private fun CampoTopBar() {
             }
         },
         actions = {
-            IconButton(onClick = {}) {
+            IconButton(onClick = onCartClick) {
                 Box {
                     Icon(Icons.Outlined.ShoppingCart, "Carrito", tint = Ink)
                     Box(
@@ -148,7 +177,7 @@ private fun CampoTopBar() {
 }
 
 @Composable
-private fun DashboardScreen(modifier: Modifier = Modifier) {
+private fun DashboardScreen(products: List<Product>, orders: List<Order>, role: UserRole, onOrderStatusChange: (String, OrderStatus) -> Unit, onCartClick: () -> Unit, modifier: Modifier = Modifier) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
@@ -159,21 +188,21 @@ private fun DashboardScreen(modifier: Modifier = Modifier) {
                 Column(Modifier.weight(1f)) {
                     Text("LUNES, 30 DE NOVIEMBRE", fontSize = 10.sp, letterSpacing = 1.2.sp, color = Muted)
                     Spacer(Modifier.height(5.dp))
-                    Text("Hola, Alex 👋", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Text("¿Qué necesitas hoy?", fontSize = 14.sp, color = Muted)
+                    Text("Hola, ${if (role == UserRole.SELLER) "Alex" else role.label} 👋", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Text(if (role == UserRole.SELLER) "¿Qué necesitas hoy?" else "Panel de ${role.label.lowercase()}", fontSize = 14.sp, color = Muted)
                 }
                 Box(Modifier.size(46.dp).clip(CircleShape).background(Color(0xFFE8D5BC)), contentAlignment = Alignment.Center) {
                     Text("AR", color = Color(0xFF70523A), fontWeight = FontWeight.Bold)
                 }
             }
         }
-        item { OfflineBanner() }
-        item { SalesSummary() }
+        item { OfflineBanner(orders.count { it.pendingSync }) }
+        item { SalesSummary(orders) }
         item {
             SectionHeader("Accesos rápidos", "Ver más")
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickAction("Nuevo pedido", Icons.Outlined.ShoppingCart, Modifier.weight(1f), Green)
+                QuickAction("Nuevo pedido", Icons.Outlined.ShoppingCart, Modifier.weight(1f), Green, onCartClick)
                 QuickAction("Ver catálogo", Icons.Outlined.Inventory2, Modifier.weight(1f), Color(0xFF52728D))
                 QuickAction("Clientes", Icons.Outlined.PersonOutline, Modifier.weight(1f), Color(0xFFB17639))
             }
@@ -182,30 +211,31 @@ private fun DashboardScreen(modifier: Modifier = Modifier) {
             SectionHeader("Pedidos recientes", "Ver todos")
             Spacer(Modifier.height(10.dp))
         }
-        items(sampleOrders, key = { it.code }) { order -> OrderCard(order) }
+        items(orders.take(3), key = { it.id }) { order -> OrderCard(order, role, onOrderStatusChange) }
         item {
             SectionHeader("Productos destacados", "Catálogo")
             Spacer(Modifier.height(10.dp))
         }
-        items(sampleProducts.take(2), key = { it.sku }) { product -> ProductCard(product) }
+        items(products.take(2), key = { it.sku }) { product -> ProductCard(product) }
     }
 }
 
 @Composable
-private fun OfflineBanner() {
+private fun OfflineBanner(pendingSyncCount: Int) {
     Surface(color = Color(0xFFFFF4E2), shape = RoundedCornerShape(12.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.WifiOff, null, tint = Color(0xFF9B681D), modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(9.dp))
             Text("Modo sin conexión", fontSize = 12.sp, color = Color(0xFF79551F), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Text("Datos actualizados 9:41", fontSize = 10.sp, color = Color(0xFF9B681D))
+            Text(if (pendingSyncCount == 0) "Datos locales" else "$pendingSyncCount por sincronizar", fontSize = 10.sp, color = Color(0xFF9B681D))
         }
     }
 }
 
 @Composable
-private fun SalesSummary() {
+private fun SalesSummary(orders: List<Order>) {
+    val totalCents = orders.sumOf { it.totalInCents }
     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Green)) {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -213,16 +243,16 @@ private fun SalesSummary() {
                 Text("•••", color = Color.White.copy(alpha = .8f), fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(8.dp))
-            Text("S/ 2,840.00", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text(formatPrice(totalCents), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("+12.5%", color = Color(0xFFC7E7B1), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Text("  frente a ayer", color = Color(0xFFD4E9DC), fontSize = 12.sp)
             }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SummaryMetric("Pedidos", "08", Modifier.weight(1f))
-                SummaryMetric("Por aprobar", "03", Modifier.weight(1f))
-                SummaryMetric("Clientes", "12", Modifier.weight(1f))
+                SummaryMetric("Pedidos", orders.size.toString().padStart(2, '0'), Modifier.weight(1f))
+                SummaryMetric("Por aprobar", orders.count { it.status == OrderStatus.PENDING_APPROVAL }.toString().padStart(2, '0'), Modifier.weight(1f))
+                SummaryMetric("Clientes", orders.map { it.customer.id }.distinct().size.toString().padStart(2, '0'), Modifier.weight(1f))
             }
         }
     }
@@ -245,8 +275,8 @@ private fun SectionHeader(title: String, action: String) {
 }
 
 @Composable
-private fun QuickAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, tint: Color) {
-    Card(onClick = {}, modifier = modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+private fun QuickAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, tint: Color, onClick: () -> Unit = {}) {
+    Card(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Column(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = .10f)), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
@@ -258,7 +288,7 @@ private fun QuickAction(title: String, icon: androidx.compose.ui.graphics.vector
 }
 
 @Composable
-private fun OrderCard(order: DemoOrder) {
+private fun OrderCard(order: Order, role: UserRole = UserRole.SELLER, onStatusChange: (String, OrderStatus) -> Unit = { _, _ -> }) {
     Card(shape = RoundedCornerShape(15.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(GreenSoft), contentAlignment = Alignment.Center) {
@@ -266,44 +296,46 @@ private fun OrderCard(order: DemoOrder) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(order.customer, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("${order.code} · ${order.items} productos", color = Muted, fontSize = 11.sp)
+                Text(order.customer.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${order.id} · ${order.lines.sumOf { it.quantity }} unidades", color = Muted, fontSize = 11.sp)
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(order.total, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(order.status, color = order.statusColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(formatPrice(order.totalInCents), color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(order.status.label(), color = order.status.color(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        if (role == UserRole.SUPERVISOR && order.status == OrderStatus.PENDING_APPROVAL) {
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onStatusChange(order.id, OrderStatus.REJECTED) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFCECEC), contentColor = Color(0xFFB44141)), contentPadding = PaddingValues(vertical = 7.dp)) { Text("Rechazar") }
+                Button(onClick = { onStatusChange(order.id, OrderStatus.APPROVED) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 7.dp)) { Text("Aprobar") }
             }
         }
     }
 }
 
 @Composable
-private fun CatalogScreen(modifier: Modifier = Modifier) {
+private fun CatalogScreen(products: List<Product>, role: UserRole, onStockChange: (String, Int) -> Unit, onAddToCart: (Product) -> Unit, modifier: Modifier = Modifier) {
+    var query by remember { mutableStateOf("") }
+    val filteredProducts = products.filter { it.name.contains(query, ignoreCase = true) || it.sku.contains(query, ignoreCase = true) }
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("Catálogo", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
         Text("Productos y existencias", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
-        Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) {
-            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Search, null, tint = Muted)
-                Spacer(Modifier.width(10.dp))
-                Text("Buscar producto o SKU", color = Muted, fontSize = 14.sp)
-            }
-        }
+        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Buscar producto o SKU") }, leadingIcon = { Icon(Icons.Outlined.Search, null, tint = Muted) }, shape = RoundedCornerShape(14.dp))
         Spacer(Modifier.height(12.dp))
         Text("TODAS LAS CATEGORÍAS     BEBIDAS     ABARROTES", color = Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            items(sampleProducts, key = { it.sku }) { ProductCard(it) }
+            items(filteredProducts, key = { it.sku }) { ProductCard(it, role, onStockChange, onAddToCart) }
         }
     }
 }
 
 @Composable
-private fun ProductCard(product: DemoProduct) {
+private fun ProductCard(product: Product, role: UserRole = UserRole.SELLER, onStockChange: (String, Int) -> Unit = { _, _ -> }, onAddToCart: (Product) -> Unit = {}) {
     Card(shape = RoundedCornerShape(15.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(56.dp).clip(RoundedCornerShape(13.dp)).background(product.tint), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(56.dp).clip(RoundedCornerShape(13.dp)).background(categoryTint(product.category)), contentAlignment = Alignment.Center) {
                 Text(product.emoji, fontSize = 27.sp)
             }
             Spacer(Modifier.width(12.dp))
@@ -314,51 +346,142 @@ private fun ProductCard(product: DemoProduct) {
                 Text("Stock: ${product.stock} unidades", color = if (product.stock < 20) Color(0xFFB66A2A) else Green, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(product.price, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(formatPrice(product.priceInCents), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text("por unidad", color = Muted, fontSize = 9.sp)
+                if (role == UserRole.ADMIN) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { onStockChange(product.sku, -1) }, modifier = Modifier.size(28.dp)) { Text("−", color = Green, fontWeight = FontWeight.Bold) }
+                        Text("${product.stock}", color = Ink, fontSize = 11.sp)
+                        IconButton(onClick = { onStockChange(product.sku, 1) }, modifier = Modifier.size(28.dp)) { Text("+", color = Green, fontWeight = FontWeight.Bold) }
+                    }
+                }
+                if (role == UserRole.SELLER) {
+                    Button(onClick = { onAddToCart(product) }, contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp), modifier = Modifier.padding(top = 3.dp)) { Text("Agregar", fontSize = 10.sp) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun OrdersScreen(modifier: Modifier = Modifier) {
+private fun OrdersScreen(orders: List<Order>, role: UserRole, onStatusChange: (String, OrderStatus) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("Pedidos", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
         Text("Seguimiento de tus ventas", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            items(sampleOrders, key = { it.code }) { OrderCard(it) }
+            items(orders, key = { it.id }) { OrderCard(it, role, onStatusChange) }
         }
     }
 }
 
 @Composable
-private fun ProfileScreen(modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(20.dp)) {
-        Text("Mi perfil", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
-        Text("Alex Rivera", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Text("Vendedor · Lima Metropolitana", fontSize = 13.sp, color = Muted)
-        Spacer(Modifier.height(20.dp))
-        Text("Cuenta de demostración", color = Green, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text("En la versión completa, el administrador podrá asignar roles y zonas de venta.", color = Muted, fontSize = 13.sp)
+private fun CartScreen(
+    cart: Map<String, CampoStockViewModel.CartLine>,
+    onQuantityChange: (String, Int) -> Unit,
+    onSubmit: (Customer) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var selectedCustomer by remember { mutableStateOf(demoCustomers.first()) }
+    val total = cart.values.sumOf { it.product.priceInCents * it.quantity }
+    Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Text("Nuevo pedido", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+        Text("Pedido guardado en el dispositivo para sincronizar", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(16.dp))
+        if (cart.isEmpty()) {
+            Text("Tu carrito está vacío. Agrega productos desde el catálogo.", color = Muted, fontSize = 14.sp)
+            return@Column
+        }
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+            items(cart.values.toList(), key = { it.product.sku }) { line ->
+                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(line.product.emoji, fontSize = 24.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(line.product.name, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(formatPrice(line.product.priceInCents * line.quantity), color = Green, fontSize = 11.sp)
+                        }
+                        IconButton(onClick = { onQuantityChange(line.product.sku, line.quantity - 1) }, modifier = Modifier.size(30.dp)) { Text("−") }
+                        Text(line.quantity.toString(), color = Ink, fontSize = 13.sp)
+                        IconButton(onClick = { onQuantityChange(line.product.sku, line.quantity + 1) }, modifier = Modifier.size(30.dp)) { Text("+") }
+                    }
+                }
+            }
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text("Cliente", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Spacer(Modifier.height(6.dp))
+            }
+            items(demoCustomers, key = { it.id }) { customer ->
+                val selected = selectedCustomer.id == customer.id
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable { selectedCustomer = customer },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) GreenSoft else Color.White,
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(customer.name, color = if (selected) Green else Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${customer.district} · RUC ${customer.taxId}", color = Muted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("TOTAL DEL PEDIDO", color = Muted, fontSize = 10.sp)
+                Text(formatPrice(total), color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            Button(onClick = { onSubmit(selectedCustomer) }) { Text("Guardar pedido") }
+        }
     }
 }
 
-private data class DemoOrder(val code: String, val customer: String, val items: Int, val total: String, val status: String, val statusColor: Color)
-private data class DemoProduct(val sku: String, val name: String, val unit: String, val price: String, val stock: Int, val emoji: String, val tint: Color)
-
-private val sampleOrders = listOf(
-    DemoOrder("PED-1048", "Bodega San Martín", 6, "S/ 486.50", "Pendiente", Color(0xFFB17639)),
-    DemoOrder("PED-1047", "Minimarket El Sol", 4, "S/ 328.00", "Aprobado", Green),
-    DemoOrder("PED-1046", "Comercial Rivera", 9, "S/ 1,245.90", "En ruta", Color(0xFF52728D)),
+private val demoCustomers = listOf(
+    Customer("CLI-001", "Bodega San Martín", "20123456789", "Jr. Unión 430", "Cercado de Lima", "987654321"),
+    Customer("CLI-002", "Minimarket El Sol", "20456789012", "Av. Brasil 1220", "Pueblo Libre", "987123456"),
+    Customer("CLI-003", "Comercial Rivera", "20678901234", "Av. Próceres 480", "San Juan de Lurigancho", "986123456"),
 )
 
-private val sampleProducts = listOf(
-    DemoProduct("BEB-001", "Agua mineral 625 ml", "Pack x 12", "S/ 18.50", 84, "💧", Color(0xFFE6F2F8)),
-    DemoProduct("BEB-014", "Jugo de naranja 1 L", "Caja x 6", "S/ 32.00", 16, "🍊", Color(0xFFFFF0DB)),
-    DemoProduct("ABA-021", "Arroz extra 5 kg", "Bolsa", "S/ 24.90", 42, "🌾", Color(0xFFF3EEDC)),
-    DemoProduct("LIM-008", "Detergente limón 900 g", "Unidad", "S/ 12.40", 28, "🧼", Color(0xFFEAF3DF)),
-)
+@Composable
+private fun ProfileScreen(role: UserRole, onRoleSelected: (UserRole) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxSize().padding(20.dp)) {
+        Text("Mi perfil", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(20.dp))
+        Text(if (role == UserRole.SELLER) "Alex Rivera" else "Usuario de ${role.label.lowercase()}", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Text("${role.label} · Lima Metropolitana", fontSize = 13.sp, color = Muted)
+        Spacer(Modifier.height(20.dp))
+        Text("Cambiar rol de demostración", color = Green, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        UserRole.entries.forEach { availableRole ->
+            Button(onClick = { onRoleSelected(availableRole) }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = if (availableRole == role) Green else GreenSoft, contentColor = if (availableRole == role) Color.White else Green)) {
+                Text(availableRole.label)
+            }
+        }
+    }
+}
+
+private fun formatPrice(cents: Long): String = "S/ %,.2f".format(cents / 100.0)
+
+private fun OrderStatus.label(): String = when (this) {
+    OrderStatus.DRAFT -> "Borrador"
+    OrderStatus.PENDING_APPROVAL -> "Pendiente"
+    OrderStatus.APPROVED -> "Aprobado"
+    OrderStatus.REJECTED -> "Rechazado"
+    OrderStatus.READY -> "Preparando"
+    OrderStatus.IN_TRANSIT -> "En ruta"
+    OrderStatus.DELIVERED -> "Entregado"
+}
+
+private fun OrderStatus.color(): Color = when (this) {
+    OrderStatus.PENDING_APPROVAL -> Color(0xFFB17639)
+    OrderStatus.REJECTED -> Color(0xFFB44141)
+    OrderStatus.IN_TRANSIT -> Color(0xFF52728D)
+    else -> Green
+}
+
+private fun categoryTint(category: String): Color = when (category) {
+    "Bebidas" -> Color(0xFFE6F2F8)
+    "Abarrotes" -> Color(0xFFF3EEDC)
+    else -> Color(0xFFEAF3DF)
+}
