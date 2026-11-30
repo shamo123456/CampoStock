@@ -9,6 +9,7 @@ import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderLine
 import com.campostock.domain.model.OrderStatus
+import com.campostock.domain.model.OrderWriteResult
 import com.campostock.domain.model.Product
 import com.campostock.domain.repository.InventoryRepository
 import com.campostock.domain.repository.OrdersRepository
@@ -31,7 +32,9 @@ class RoomInventoryRepository(private val database: CampoStockDatabase) : Invent
         dao.adjustStock(sku, difference)
 
     suspend fun seedIfEmpty() {
-        if (dao.productCount() == 0) dao.insertProducts(demoProducts)
+        database.withTransaction {
+            if (dao.productCount() == 0) dao.insertProducts(demoProducts)
+        }
     }
 }
 
@@ -39,48 +42,11 @@ class RoomOrdersRepository(private val database: CampoStockDatabase) : OrdersRep
     private val dao = database.dao()
 
     suspend fun seedIfEmpty() {
-        if (dao.orderCount() > 0) return
-        listOf(
-            demoOrder(
-                "PED-1048",
-                "Bodega San Martín",
-                "20123456789",
-                "Jr. Unión 430",
-                "Cercado de Lima",
-                "987654321",
-                "Ana Rivera",
-                OrderStatus.PENDING_APPROVAL,
-                48650,
-                6,
-                true
-            ),
-            demoOrder(
-                "PED-1047",
-                "Minimarket El Sol",
-                "20456789012",
-                "Av. Brasil 1220",
-                "Pueblo Libre",
-                "987123456",
-                "Alex Rivera",
-                OrderStatus.APPROVED,
-                32800,
-                4,
-                false
-            ),
-            demoOrder(
-                "PED-1046",
-                "Comercial Rivera",
-                "20678901234",
-                "Av. Próceres 480",
-                "San Juan de Lurigancho",
-                "986123456",
-                "Alex Rivera",
-                OrderStatus.IN_TRANSIT,
-                124590,
-                9,
-                false
-            )
-        ).forEach { saveOrder(it) }
+        database.withTransaction {
+            if (dao.orderCount() == 0) {
+                demoOrders().forEach { order -> check(insertOrder(order)) }
+            }
+        }
     }
 
     override fun observeOrders(): Flow<List<Order>> = dao.observeOrders().map { rows ->
@@ -100,51 +66,102 @@ class RoomOrdersRepository(private val database: CampoStockDatabase) : OrdersRep
                 sellerName = record.sellerName,
                 createdAtEpochMillis = record.createdAtEpochMillis,
                 status = OrderStatus.valueOf(record.status),
-                lines = row.lines.map {
-                    OrderLine(it.sku, it.productName, it.quantity, it.unitPriceInCents)
-                },
+                lines = row.lines.map(OrderLineRecord::toDomain),
                 totalInCents = record.totalInCents,
                 pendingSync = record.pendingSync
             )
         }
     }
 
-    override suspend fun saveOrder(order: Order) {
-        database.withTransaction {
-            dao.insertOrder(
-                OrderRecord(
-                    id = order.id,
-                    customerId = order.customer.id,
-                    customerName = order.customer.name,
-                    customerTaxId = order.customer.taxId,
-                    customerAddress = order.customer.address,
-                    customerDistrict = order.customer.district,
-                    customerPhone = order.customer.phone,
-                    sellerName = order.sellerName,
-                    createdAtEpochMillis = order.createdAtEpochMillis,
-                    status = order.status.name,
-                    totalInCents = order.totalInCents,
-                    pendingSync = order.pendingSync
-                )
-            )
-            dao.deleteLines(order.id)
-            dao.insertLines(
-                order.lines.map {
-                    OrderLineRecord(
-                        orderId = order.id,
-                        sku = it.sku,
-                        productName = it.productName,
-                        quantity = it.quantity,
-                        unitPriceInCents = it.unitPriceInCents
-                    )
-                }
-            )
+    override suspend fun saveOrder(order: Order): OrderWriteResult = database.withTransaction {
+        if (order.id.isBlank() || order.status != OrderStatus.PENDING_APPROVAL) {
+            return@withTransaction OrderWriteResult.InvalidOrder
         }
+        val quantities = order.lines.requestedQuantities()
+            ?: return@withTransaction OrderWriteResult.InvalidOrder
+        val unavailable = findInsufficientStock(quantities)
+        if (unavailable != null) return@withTransaction unavailable
+
+        if (insertOrder(order)) OrderWriteResult.Success else OrderWriteResult.AlreadyExists
     }
 
-    override suspend fun updateStatus(orderId: String, status: OrderStatus) =
-        dao.updateOrderStatus(orderId, status.name)
+    override suspend fun updateStatus(orderId: String, status: OrderStatus): OrderWriteResult =
+        database.withTransaction {
+            if (status != OrderStatus.APPROVED && status != OrderStatus.REJECTED) {
+                return@withTransaction OrderWriteResult.InvalidOrder
+            }
+            val order = dao.orderById(orderId)
+                ?: return@withTransaction OrderWriteResult.NoLongerPending
+            val pendingStatus = OrderStatus.PENDING_APPROVAL.name
+            if (order.order.status != pendingStatus) {
+                return@withTransaction OrderWriteResult.NoLongerPending
+            }
+
+            if (status == OrderStatus.APPROVED) {
+                val quantities = order.lines.map(OrderLineRecord::toDomain).requestedQuantities()
+                    ?: return@withTransaction OrderWriteResult.InvalidOrder
+                val unavailable = findInsufficientStock(quantities)
+                if (unavailable != null) return@withTransaction unavailable
+
+                for ((sku, quantity) in quantities) {
+                    check(dao.deductStock(sku, quantity.toInt()) == 1)
+                }
+            }
+
+            check(dao.updateOrderStatus(orderId, pendingStatus, status.name) == 1)
+            OrderWriteResult.Success
+        }
+
+    private suspend fun findInsufficientStock(
+        quantities: Map<String, Long>
+    ): OrderWriteResult.InsufficientStock? {
+        for ((sku, quantity) in quantities) {
+            val available = dao.stockBySku(sku) ?: 0
+            if (quantity > available) return OrderWriteResult.InsufficientStock(sku, available)
+        }
+        return null
+    }
+
+    private suspend fun insertOrder(order: Order): Boolean {
+        val rowId = dao.insertOrder(
+            OrderRecord(
+                id = order.id,
+                customerId = order.customer.id,
+                customerName = order.customer.name,
+                customerTaxId = order.customer.taxId,
+                customerAddress = order.customer.address,
+                customerDistrict = order.customer.district,
+                customerPhone = order.customer.phone,
+                sellerName = order.sellerName,
+                createdAtEpochMillis = order.createdAtEpochMillis,
+                status = order.status.name,
+                totalInCents = order.totalInCents,
+                pendingSync = order.pendingSync
+            )
+        )
+        if (rowId == -1L) return false
+
+        dao.insertLines(
+            order.lines.map { line ->
+                OrderLineRecord(
+                    orderId = order.id,
+                    sku = line.sku,
+                    productName = line.productName,
+                    quantity = line.quantity,
+                    unitPriceInCents = line.unitPriceInCents
+                )
+            }
+        )
+        return true
+    }
 }
+
+private fun List<OrderLine>.requestedQuantities(): Map<String, Long>? {
+    if (isEmpty() || any { it.sku.isBlank() || it.quantity <= 0 }) return null
+    return groupingBy(OrderLine::sku).fold(0L) { total, line -> total + line.quantity }
+}
+
+private fun OrderLineRecord.toDomain() = OrderLine(sku, productName, quantity, unitPriceInCents)
 
 private fun ProductRecord.toDomain() =
     Product(sku, name, description, category, unit, priceInCents, stock, warehouse, emoji)
@@ -219,8 +236,51 @@ private val demoProducts =
         )
     )
 
+private fun demoOrders() = listOf(
+    demoOrder(
+        "PED-1048",
+        "CLI-001",
+        "Bodega San Martín",
+        "20123456789",
+        "Jr. Unión 430",
+        "Cercado de Lima",
+        "987654321",
+        "Ana Rivera",
+        OrderStatus.PENDING_APPROVAL,
+        6,
+        true
+    ),
+    demoOrder(
+        "PED-1047",
+        "CLI-002",
+        "Minimarket El Sol",
+        "20456789012",
+        "Av. Brasil 1220",
+        "Pueblo Libre",
+        "987123456",
+        "Alex Rivera",
+        OrderStatus.APPROVED,
+        4,
+        false
+    ),
+    demoOrder(
+        "PED-1046",
+        "CLI-003",
+        "Comercial Rivera",
+        "20678901234",
+        "Av. Próceres 480",
+        "San Juan de Lurigancho",
+        "986123456",
+        "Alex Rivera",
+        OrderStatus.IN_TRANSIT,
+        9,
+        false
+    )
+)
+
 private fun demoOrder(
     id: String,
+    customerId: String,
     customerName: String,
     taxId: String,
     address: String,
@@ -228,16 +288,19 @@ private fun demoOrder(
     phone: String,
     seller: String,
     status: OrderStatus,
-    total: Long,
     quantity: Int,
     pendingSync: Boolean
-) = Order(
-    id = id,
-    customer = Customer(id, customerName, taxId, address, district, phone),
-    sellerName = seller,
-    createdAtEpochMillis = System.currentTimeMillis() - (id.takeLast(2).toLong() * 60 * 60 * 1000),
-    status = status,
-    lines = listOf(OrderLine("BEB-001", "Agua mineral 625 ml", quantity, 1850)),
-    totalInCents = total,
-    pendingSync = pendingSync
-)
+): Order {
+    val line = OrderLine("BEB-001", "Agua mineral 625 ml", quantity, 1850)
+    val hoursSinceCreation = id.takeLast(2).toLong()
+    return Order(
+        id = id,
+        customer = Customer(customerId, customerName, taxId, address, district, phone),
+        sellerName = seller,
+        createdAtEpochMillis = System.currentTimeMillis() - hoursSinceCreation * 60 * 60 * 1000,
+        status = status,
+        lines = listOf(line),
+        totalInCents = line.quantity * line.unitPriceInCents,
+        pendingSync = pendingSync
+    )
+}

@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.outlined.Storefront
@@ -40,129 +39,258 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.campostock.data.local.CampoStockDatabase
-import com.campostock.data.repository.RoomInventoryRepository
-import com.campostock.data.repository.RoomOrdersRepository
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.campostock.domain.auth.AuthState
 import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderStatus
 import com.campostock.domain.model.Product
 import com.campostock.domain.model.UserRole
+import com.campostock.feature.catalog.CatalogScreen
+import com.campostock.feature.catalog.ProductCard
+import com.campostock.ui.CampoStockTheme
+import com.campostock.ui.Canvas
+import com.campostock.ui.Green
+import com.campostock.ui.GreenSoft
+import com.campostock.ui.Ink
+import com.campostock.ui.Muted
+import com.campostock.ui.Orange
+import com.campostock.ui.formatPrice
+import kotlinx.serialization.Serializable
 
-private val Ink = Color(0xFF17251F)
-private val Muted = Color(0xFF7A8981)
-private val Green = Color(0xFF176B4B)
-private val GreenSoft = Color(0xFFE8F3EC)
-private val Canvas = Color(0xFFF7F8F5)
-private val Orange = Color(0xFFE6A142)
+private sealed interface CampoRoute
 
+@Serializable
+private data object DashboardRoute : CampoRoute
+
+@Serializable
+private data object CatalogRoute : CampoRoute
+
+@Serializable
+private data object OrdersRoute : CampoRoute
+
+@Serializable
+private data object ProfileRoute : CampoRoute
+
+@Serializable
+private data object CartRoute : CampoRoute
+
+private data class BottomTab(val label: String, val icon: ImageVector, val route: CampoRoute)
+
+private val bottomTabs = listOf(
+    BottomTab("Inicio", Icons.Outlined.Storefront, DashboardRoute),
+    BottomTab("Catálogo", Icons.Outlined.Inventory2, CatalogRoute),
+    BottomTab("Pedidos", Icons.Outlined.ShoppingBag, OrdersRoute),
+    BottomTab("Perfil", Icons.Outlined.PersonOutline, ProfileRoute)
+)
 class MainActivity : ComponentActivity() {
-    private val database by lazy { CampoStockDatabase.create(applicationContext) }
-    private val inventory by lazy { RoomInventoryRepository(database) }
-    private val orders by lazy { RoomOrdersRepository(database) }
-    private val viewModel: CampoStockViewModel by viewModels {
-        CampoStockViewModelFactory(inventory, orders) {
-            inventory.seedIfEmpty()
-            orders.seedIfEmpty()
-        }
+    private val demoViewModel: CampoStockViewModel by viewModels {
+        CampoStockViewModelFactory(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { CampoStockApp(viewModel) }
+        val authentication = (application as CampoStockApplication).authentication
+        setContent {
+            CampoStockTheme {
+                when (authentication) {
+                    AuthenticationSetup.Demo -> CampoStockApp(demoViewModel)
+                    AuthenticationSetup.Misconfigured -> AuthStartupScreen(
+                        "La configuración de Supabase está incompleta o no es válida."
+                    )
+
+                    is AuthenticationSetup.Connected -> ConnectedApp(authentication)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ConnectedApp(configuration: AuthenticationSetup.Connected) {
+        val factory = remember(configuration) { AuthViewModel.Factory(configuration.repository) }
+        val authViewModel: AuthViewModel = viewModel(factory = factory)
+        val session by authViewModel.session.collectAsStateWithLifecycle()
+        val form by authViewModel.form.collectAsStateWithLifecycle()
+        when (val current = session) {
+            AuthState.Restoring -> AuthStartupScreen(form.message, authViewModel::restoreSession)
+            AuthState.SignedOut -> SignInScreen(form, authViewModel::signIn)
+            is AuthState.SignedIn -> key(current.account) {
+                val workspace = authViewModel.workspaceFor(current.account)
+                val workspaceFactory = remember(configuration, current.account) {
+                    CampoStockViewModelFactory(
+                        applicationContext,
+                        current.account,
+                        configuration.projectUrl
+                    )
+                }
+                val workspaceViewModel: CampoStockViewModel = viewModel(
+                    viewModelStoreOwner = workspace,
+                    factory = workspaceFactory
+                )
+                CampoStockApp(
+                    viewModel = workspaceViewModel,
+                    accountEmail = current.account.email,
+                    authForm = form,
+                    onSignOut = authViewModel::signOut
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun CampoStockApp(viewModel: CampoStockViewModel) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+private fun CampoStockApp(
+    viewModel: CampoStockViewModel,
+    accountEmail: String? = null,
+    authForm: AuthFormState = AuthFormState(),
+    onSignOut: () -> Unit = {}
+) {
+    val navController = rememberNavController()
+    val entry by navController.currentBackStackEntryAsState()
     val products by viewModel.products.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val role by viewModel.role.collectAsStateWithLifecycle()
     val cart by viewModel.cart.collectAsStateWithLifecycle()
-    MaterialTheme(
-        colorScheme =
-        MaterialTheme.colorScheme.copy(
-            primary = Green,
-            onPrimary = Color.White,
-            background = Canvas,
-            surface = Color.White,
-            onSurface = Ink,
-            secondary = Orange
-        )
-    ) {
-        Scaffold(
-            containerColor = Canvas,
-            topBar = { CampoTopBar { selectedTab = 4 } },
-            bottomBar = {
-                NavigationBar(containerColor = Color.White) {
-                    val items =
-                        listOf(
-                            "Inicio" to Icons.Outlined.Storefront,
-                            "Catálogo" to Icons.Outlined.Inventory2,
-                            "Pedidos" to Icons.Outlined.ShoppingBag,
-                            "Perfil" to Icons.Outlined.PersonOutline
-                        )
-                    items.forEachIndexed { index, item ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = { Icon(item.second, contentDescription = item.first) },
-                            label = { Text(item.first) }
-                        )
+    val orderActions by viewModel.orderActions.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel, navController) {
+        viewModel.orderEvents.collect { event ->
+            when (event) {
+                CampoStockViewModel.OrderEvent.Saved -> {
+                    if (navController.currentDestination?.hasRoute<CartRoute>() == true) {
+                        navController.openTab(OrdersRoute)
                     }
+                    snackbarHostState.showSnackbar("Pedido guardado en el dispositivo.")
                 }
-            }
-        ) { padding ->
-            when (selectedTab) {
-                0 -> DashboardScreen(products, orders, role, viewModel::updateOrderStatus, {
-                    selectedTab =
-                        4
-                }, Modifier.padding(padding))
-                1 -> CatalogScreen(
-                    products,
-                    role,
-                    viewModel::adjustStock,
-                    viewModel::addToCart,
-                    Modifier.padding(padding)
-                )
-                2 -> OrdersScreen(
-                    orders,
-                    role,
-                    viewModel::updateOrderStatus,
-                    Modifier.padding(padding)
-                )
-                4 ->
-                    CartScreen(cart, viewModel::updateCartQuantity, { customer ->
-                        viewModel.submitDemoOrder(customer) {
-                            selectedTab = 2
-                        }
-                    }, Modifier.padding(padding))
-                else -> ProfileScreen(role, viewModel::selectRole, Modifier.padding(padding))
+
+                is CampoStockViewModel.OrderEvent.Message -> {
+                    snackbarHostState.showSnackbar(event.text)
+                }
             }
         }
     }
+
+    Scaffold(
+        containerColor = Canvas,
+        topBar = { CampoTopBar { navController.openCart() } },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                bottomTabs.forEach { tab ->
+                    NavigationBarItem(
+                        selected = entry?.destination?.hasRoute(tab.route::class) == true,
+                        onClick = { navController.openTab(tab.route) },
+                        icon = { Icon(tab.icon, contentDescription = null) },
+                        label = { Text(tab.label) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        NavHost(
+            navController = navController,
+            startDestination = DashboardRoute,
+            modifier = Modifier.padding(padding)
+        ) {
+            composable<DashboardRoute> {
+                DashboardScreen(
+                    products = products,
+                    orders = orders,
+                    role = role,
+                    decidingOrderIds = orderActions.decidingOrderIds,
+                    onOrderStatusChange = viewModel::updateOrderStatus,
+                    onStockChange = viewModel::adjustStock,
+                    onAddToCart = viewModel::addToCart,
+                    onCartClick = { navController.openCart() },
+                    onCatalogClick = { navController.openTab(CatalogRoute) },
+                    onOrdersClick = { navController.openTab(OrdersRoute) },
+                    accountEmail = accountEmail
+                )
+            }
+            composable<CatalogRoute> {
+                CatalogScreen(
+                    products,
+                    role,
+                    viewModel::adjustStock,
+                    viewModel::addToCart
+                )
+            }
+            composable<OrdersRoute> {
+                OrdersScreen(
+                    orders,
+                    role,
+                    orderActions.decidingOrderIds,
+                    viewModel::updateOrderStatus
+                )
+            }
+            composable<CartRoute> {
+                CartScreen(
+                    cart = cart,
+                    canEdit = role == UserRole.SELLER,
+                    isSaving = orderActions.saving,
+                    onQuantityChange = viewModel::updateCartQuantity,
+                    onSubmit = viewModel::submitDemoOrder
+                )
+            }
+            composable<ProfileRoute> {
+                ProfileScreen(
+                    role = role,
+                    onRoleSelected = viewModel::selectRole,
+                    accountEmail = accountEmail,
+                    authForm = authForm,
+                    onSignOut = onSignOut
+                )
+            }
+        }
+    }
+}
+
+private fun NavHostController.openTab(route: CampoRoute) {
+    if (currentDestination?.hasRoute<CartRoute>() == true) popBackStack()
+    if (currentDestination?.hasRoute(route::class) == true) return
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+private fun NavHostController.openCart() {
+    navigate(CartRoute) { launchSingleTop = true }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -212,10 +340,18 @@ private fun DashboardScreen(
     products: List<Product>,
     orders: List<Order>,
     role: UserRole,
+    decidingOrderIds: Set<String>,
     onOrderStatusChange: (String, OrderStatus) -> Unit,
+    onStockChange: (String, Int) -> Unit,
+    onAddToCart: (Product) -> Unit,
     onCartClick: () -> Unit,
+    onCatalogClick: () -> Unit,
+    onOrdersClick: () -> Unit,
+    accountEmail: String?,
     modifier: Modifier = Modifier
 ) {
+    val name = accountEmail?.substringBefore('@')
+        ?: if (role == UserRole.SELLER) "Alex" else role.label
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
@@ -225,14 +361,7 @@ private fun DashboardScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "LUNES, 30 DE NOVIEMBRE",
-                        fontSize = 10.sp,
-                        letterSpacing = 1.2.sp,
-                        color = Muted
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        "Hola, ${if (role == UserRole.SELLER) "Alex" else role.label} 👋",
+                        "Hola, $name",
                         fontSize = 25.sp,
                         fontWeight = FontWeight.Bold,
                         color = Ink
@@ -253,14 +382,18 @@ private fun DashboardScreen(
                     Modifier.size(46.dp).clip(CircleShape).background(Color(0xFFE8D5BC)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("AR", color = Color(0xFF70523A), fontWeight = FontWeight.Bold)
+                    Text(
+                        accountEmail?.take(2)?.uppercase() ?: "AR",
+                        color = Color(0xFF70523A),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
         item { OfflineBanner(orders.count { it.pendingSync }) }
         item { SalesSummary(orders) }
         item {
-            SectionHeader("Accesos rápidos", "Ver más")
+            SectionHeader("Accesos rápidos")
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 QuickAction(
@@ -274,28 +407,25 @@ private fun DashboardScreen(
                     "Ver catálogo",
                     Icons.Outlined.Inventory2,
                     Modifier.weight(1f),
-                    Color(0xFF52728D)
-                )
-                QuickAction(
-                    "Clientes",
-                    Icons.Outlined.PersonOutline,
-                    Modifier.weight(1f),
-                    Color(0xFFB17639)
+                    Color(0xFF52728D),
+                    onCatalogClick
                 )
             }
         }
         item {
-            SectionHeader("Pedidos recientes", "Ver todos")
+            SectionHeader("Pedidos recientes", "Ver todos", onOrdersClick)
             Spacer(Modifier.height(10.dp))
         }
         items(orders.take(3), key = {
             it.id
-        }) { order -> OrderCard(order, role, onOrderStatusChange) }
+        }) { order -> OrderCard(order, role, order.id in decidingOrderIds, onOrderStatusChange) }
         item {
-            SectionHeader("Productos destacados", "Catálogo")
+            SectionHeader("Productos destacados", "Catálogo", onCatalogClick)
             Spacer(Modifier.height(10.dp))
         }
-        items(products.take(2), key = { it.sku }) { product -> ProductCard(product) }
+        items(products.take(2), key = { it.sku }) { product ->
+            ProductCard(product, role, onStockChange, onAddToCart)
+        }
     }
 }
 
@@ -314,7 +444,7 @@ private fun OfflineBanner(pendingSyncCount: Int) {
             )
             Spacer(Modifier.width(9.dp))
             Text(
-                "Modo sin conexión",
+                "Almacenamiento local",
                 fontSize = 12.sp,
                 color = Color(0xFF79551F),
                 fontWeight = FontWeight.SemiBold
@@ -324,7 +454,7 @@ private fun OfflineBanner(pendingSyncCount: Int) {
                 if (pendingSyncCount ==
                     0
                 ) {
-                    "Datos locales"
+                    "Sin cambios pendientes"
                 } else {
                     "$pendingSyncCount por sincronizar"
                 },
@@ -343,16 +473,11 @@ private fun SalesSummary(orders: List<Order>) {
         colors = CardDefaults.cardColors(containerColor = Green)
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "RESUMEN DE HOY",
-                    color = Color(0xFFD4E9DC),
-                    fontSize = 10.sp,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Text("•••", color = Color.White.copy(alpha = .8f), fontWeight = FontWeight.Bold)
-            }
+            Text(
+                "Importe de pedidos registrados",
+                color = Color(0xFFD4E9DC),
+                fontSize = 12.sp
+            )
             Spacer(Modifier.height(8.dp))
             Text(
                 formatPrice(totalCents),
@@ -360,15 +485,6 @@ private fun SalesSummary(orders: List<Order>) {
                 fontSize = 30.sp,
                 fontWeight = FontWeight.Bold
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "+12.5%",
-                    color = Color(0xFFC7E7B1),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-                Text("  frente a ayer", color = Color(0xFFD4E9DC), fontSize = 12.sp)
-            }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SummaryMetric(
@@ -411,7 +527,7 @@ private fun SummaryMetric(label: String, value: String, modifier: Modifier) {
 }
 
 @Composable
-private fun SectionHeader(title: String, action: String) {
+private fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             title,
@@ -420,17 +536,19 @@ private fun SectionHeader(title: String, action: String) {
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold
         )
-        Text(action, color = Green, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        if (action != null && onAction != null) {
+            TextButton(onClick = onAction) { Text(action, color = Green, fontSize = 12.sp) }
+        }
     }
 }
 
 @Composable
 private fun QuickAction(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     modifier: Modifier,
     tint: Color,
-    onClick: () -> Unit = {}
+    onClick: () -> Unit
 ) {
     Card(
         onClick = onClick,
@@ -466,8 +584,9 @@ private fun QuickAction(
 @Composable
 private fun OrderCard(
     order: Order,
-    role: UserRole = UserRole.SELLER,
-    onStatusChange: (String, OrderStatus) -> Unit = { _, _ -> }
+    role: UserRole,
+    isDeciding: Boolean,
+    onStatusChange: (String, OrderStatus) -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(15.dp),
@@ -497,7 +616,7 @@ private fun OrderCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "${order.id} · ${order.lines.sumOf {
+                    "${order.id.take(12).uppercase()} · ${order.lines.sumOf {
                         it.quantity
                     }} unidades",
                     color = Muted,
@@ -528,6 +647,7 @@ private fun OrderCard(
                     onClick = {
                         onStatusChange(order.id, OrderStatus.REJECTED)
                     },
+                    enabled = !isDeciding,
                     modifier =
                     Modifier.weight(
                         1f
@@ -545,6 +665,7 @@ private fun OrderCard(
                     onClick = {
                         onStatusChange(order.id, OrderStatus.APPROVED)
                     },
+                    enabled = !isDeciding,
                     modifier = Modifier.weight(
                         1f
                     ),
@@ -558,142 +679,10 @@ private fun OrderCard(
 }
 
 @Composable
-private fun CatalogScreen(
-    products: List<Product>,
-    role: UserRole,
-    onStockChange: (String, Int) -> Unit,
-    onAddToCart: (Product) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var query by remember { mutableStateOf("") }
-    val filteredProducts = products.filter {
-        it.name.contains(query, ignoreCase = true) ||
-            it.sku.contains(query, ignoreCase = true)
-    }
-    Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Text(
-            "Catálogo",
-            fontSize = 25.sp,
-            color = Ink,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 10.dp)
-        )
-        Text("Productos y existencias", color = Muted, fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(value = query, onValueChange = {
-            query = it
-        }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = {
-            Text("Buscar producto o SKU")
-        }, leadingIcon = {
-            Icon(Icons.Outlined.Search, null, tint = Muted)
-        }, shape = RoundedCornerShape(14.dp))
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "TODAS LAS CATEGORÍAS     BEBIDAS     ABARROTES",
-            color = Green,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 20.dp)
-        ) {
-            items(filteredProducts, key = {
-                it.sku
-            }) { ProductCard(it, role, onStockChange, onAddToCart) }
-        }
-    }
-}
-
-@Composable
-private fun ProductCard(
-    product: Product,
-    role: UserRole = UserRole.SELLER,
-    onStockChange: (String, Int) -> Unit = { _, _ -> },
-    onAddToCart: (Product) -> Unit = {}
-) {
-    Card(
-        shape = RoundedCornerShape(15.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White)
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier.size(
-                    56.dp
-                ).clip(RoundedCornerShape(13.dp)).background(categoryTint(product.category)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(product.emoji, fontSize = 27.sp)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(product.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("SKU ${product.sku} · ${product.unit}", color = Muted, fontSize = 10.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "Stock: ${product.stock} unidades",
-                    color =
-                    if (product.stock <
-                        20
-                    ) {
-                        Color(0xFFB66A2A)
-                    } else {
-                        Green
-                    },
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    formatPrice(product.priceInCents),
-                    color = Ink,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text("por unidad", color = Muted, fontSize = 9.sp)
-                if (role == UserRole.ADMIN) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            onStockChange(product.sku, -1)
-                        }, modifier = Modifier.size(28.dp)) {
-                            Text("−", color = Green, fontWeight = FontWeight.Bold)
-                        }
-                        Text("${product.stock}", color = Ink, fontSize = 11.sp)
-                        IconButton(onClick = {
-                            onStockChange(product.sku, 1)
-                        }, modifier = Modifier.size(28.dp)) {
-                            Text("+", color = Green, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                if (role == UserRole.SELLER) {
-                    Button(
-                        onClick = {
-                            onAddToCart(product)
-                        },
-                        contentPadding = PaddingValues(
-                            horizontal = 9.dp,
-                            vertical = 3.dp
-                        ),
-                        modifier = Modifier.padding(top = 3.dp)
-                    ) {
-                        Text("Agregar", fontSize = 10.sp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun OrdersScreen(
     orders: List<Order>,
     role: UserRole,
+    decidingOrderIds: Set<String>,
     onStatusChange: (String, OrderStatus) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -711,7 +700,9 @@ private fun OrdersScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
-            items(orders, key = { it.id }) { OrderCard(it, role, onStatusChange) }
+            items(orders, key = { it.id }) { order ->
+                OrderCard(order, role, order.id in decidingOrderIds, onStatusChange)
+            }
         }
     }
 }
@@ -719,12 +710,17 @@ private fun OrdersScreen(
 @Composable
 private fun CartScreen(
     cart: Map<String, CampoStockViewModel.CartLine>,
+    canEdit: Boolean,
+    isSaving: Boolean,
     onQuantityChange: (String, Int) -> Unit,
     onSubmit: (Customer) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedCustomer by remember { mutableStateOf(demoCustomers.first()) }
+    var selectedCustomerId by rememberSaveable { mutableStateOf(demoCustomers.first().id) }
+    val selectedCustomer = demoCustomers.firstOrNull { it.id == selectedCustomerId }
+        ?: demoCustomers.first()
     val total = cart.values.sumOf { it.product.priceInCents * it.quantity }
+    val editEnabled = canEdit && !isSaving
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text(
             "Nuevo pedido",
@@ -733,7 +729,15 @@ private fun CartScreen(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 10.dp)
         )
-        Text("Pedido guardado en el dispositivo para sincronizar", color = Muted, fontSize = 12.sp)
+        Text(
+            if (canEdit) {
+                "El stock se descuenta cuando un supervisor aprueba el pedido."
+            } else {
+                "Solo un vendedor puede editar y guardar pedidos."
+            },
+            color = Muted,
+            fontSize = 12.sp
+        )
         Spacer(Modifier.height(16.dp))
         if (cart.isEmpty()) {
             Text(
@@ -774,11 +778,13 @@ private fun CartScreen(
                         }
                         IconButton(
                             onClick = { onQuantityChange(line.product.sku, line.quantity - 1) },
+                            enabled = editEnabled,
                             modifier = Modifier.size(30.dp)
                         ) { Text("−") }
                         Text(line.quantity.toString(), color = Ink, fontSize = 13.sp)
                         IconButton(
                             onClick = { onQuantityChange(line.product.sku, line.quantity + 1) },
+                            enabled = editEnabled,
                             modifier = Modifier.size(30.dp)
                         ) { Text("+") }
                     }
@@ -792,7 +798,9 @@ private fun CartScreen(
             items(demoCustomers, key = { it.id }) { customer ->
                 val selected = selectedCustomer.id == customer.id
                 Surface(
-                    modifier = Modifier.fillMaxWidth().clickable { selectedCustomer = customer },
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = editEnabled) {
+                        selectedCustomerId = customer.id
+                    },
                     shape = RoundedCornerShape(12.dp),
                     color = if (selected) GreenSoft else Color.White
                 ) {
@@ -825,7 +833,9 @@ private fun CartScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
-            Button(onClick = { onSubmit(selectedCustomer) }) { Text("Guardar pedido") }
+            Button(onClick = { onSubmit(selectedCustomer) }, enabled = editEnabled) {
+                Text(if (isSaving) "Guardando…" else "Guardar pedido")
+            }
         }
     }
 }
@@ -862,11 +872,26 @@ private val demoCustomers =
 private fun ProfileScreen(
     role: UserRole,
     onRoleSelected: (UserRole) -> Unit,
+    accountEmail: String?,
+    authForm: AuthFormState,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier.fillMaxSize().padding(20.dp)) {
         Text("Mi perfil", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
+        if (accountEmail != null) {
+            Text(accountEmail, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(role.label, color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(20.dp))
+            Text("Sesión de Supabase. Los pedidos se guardan en este dispositivo.", color = Muted)
+            Spacer(Modifier.height(12.dp))
+            authForm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(onClick = onSignOut, enabled = !authForm.busy) {
+                Text(if (authForm.busy) "Cerrando sesión…" else "Cerrar sesión")
+            }
+            return@Column
+        }
         Text(
             if (role ==
                 UserRole.SELLER
@@ -911,8 +936,6 @@ private fun ProfileScreen(
     }
 }
 
-private fun formatPrice(cents: Long): String = "S/ %,.2f".format(cents / 100.0)
-
 private fun OrderStatus.label(): String = when (this) {
     OrderStatus.DRAFT -> "Borrador"
     OrderStatus.PENDING_APPROVAL -> "Pendiente"
@@ -928,10 +951,4 @@ private fun OrderStatus.color(): Color = when (this) {
     OrderStatus.REJECTED -> Color(0xFFB44141)
     OrderStatus.IN_TRANSIT -> Color(0xFF52728D)
     else -> Green
-}
-
-private fun categoryTint(category: String): Color = when (category) {
-    "Bebidas" -> Color(0xFFE6F2F8)
-    "Abarrotes" -> Color(0xFFF3EEDC)
-    else -> Color(0xFFEAF3DF)
 }
