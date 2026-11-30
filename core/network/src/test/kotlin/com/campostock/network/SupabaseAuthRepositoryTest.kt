@@ -213,7 +213,8 @@ class SupabaseAuthRepositoryTest {
     private fun user(role: String?): String {
         val metadata = role?.let { """{"campostock_role":"$it"}""" } ?: "{}"
         return """{"id":"${account.id}","email":"${account.email}","role":"authenticated",
-            |"app_metadata":$metadata,"user_metadata":{"campostock_role":"admin"}}""".trimMargin()
+            |"app_metadata":$metadata,"user_metadata":{"campostock_role":"admin"}}
+        """.trimMargin()
     }
 
     private fun tokens(access: String, refresh: String, user: String): String =

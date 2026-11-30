@@ -526,11 +526,7 @@ private fun SummaryMetric(label: String, value: String, modifier: Modifier) {
 }
 
 @Composable
-private fun SectionHeader(
-    title: String,
-    action: String? = null,
-    onAction: (() -> Unit)? = null
-) {
+private fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             title,

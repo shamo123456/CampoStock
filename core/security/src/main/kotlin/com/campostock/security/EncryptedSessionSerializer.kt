@@ -35,10 +35,8 @@ private const val TAG_BITS = 128
 private const val TAG_BYTES = TAG_BITS / 8
 private const val MAX_PAYLOAD_BYTES = 64 * 1024
 
-internal class EncryptedSessionSerializer(
-    private val keyAlias: String,
-    scope: String
-) : Serializer<StoredSession?> {
+internal class EncryptedSessionSerializer(private val keyAlias: String, scope: String) :
+    Serializer<StoredSession?> {
     override val defaultValue: StoredSession? = null
 
     private val associatedData = "CampoStock/session/$FORMAT_VERSION\n$scope"
