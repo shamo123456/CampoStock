@@ -5,6 +5,35 @@ plugins {
     alias(libs.plugins.ktlint)
 }
 
+val supabaseUrl = providers.environmentVariable("CAMPOSTOCK_SUPABASE_URL").orElse("").get().trim()
+val supabasePublishableKey =
+    providers.environmentVariable("CAMPOSTOCK_SUPABASE_PUBLISHABLE_KEY").orElse("").get().trim()
+val supabaseCertificatePins =
+    providers.environmentVariable("CAMPOSTOCK_SUPABASE_CERTIFICATE_PINS").orElse("").get().trim()
+
+require(
+    supabasePublishableKey.isEmpty() ||
+    supabasePublishableKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))
+) {
+    "CAMPOSTOCK_SUPABASE_PUBLISHABLE_KEY debe contener una clave publishable de Supabase."
+}
+if (supabaseUrl.isNotEmpty()) {
+    val endpoint = runCatching { java.net.URI(supabaseUrl) }.getOrNull()
+    require(
+        endpoint != null && endpoint.scheme == "https" && endpoint.host != null &&
+            endpoint.rawUserInfo == null && endpoint.rawQuery == null &&
+            endpoint.rawFragment == null && endpoint.rawPath in listOf("", "/")
+    ) {
+        "CAMPOSTOCK_SUPABASE_URL debe contener la URL HTTPS raíz del proyecto."
+    }
+}
+require(
+    supabaseCertificatePins.isEmpty() ||
+    supabaseCertificatePins.split(',').all { it.trim().matches(Regex("sha256/[A-Za-z0-9+/]{43}=")) }
+) {
+    "CAMPOSTOCK_SUPABASE_CERTIFICATE_PINS debe contener huellas SHA-256 SPKI."
+}
+
 android {
     namespace = "com.campostock.app"
     compileSdk = 36
@@ -17,6 +46,17 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SUPABASE_URL", groovy.json.JsonOutput.toJson(supabaseUrl))
+        buildConfigField(
+            "String",
+            "SUPABASE_PUBLISHABLE_KEY",
+            groovy.json.JsonOutput.toJson(supabasePublishableKey)
+        )
+        buildConfigField(
+            "String",
+            "SUPABASE_CERTIFICATE_PINS",
+            groovy.json.JsonOutput.toJson(supabaseCertificatePins)
+        )
     }
 
     buildTypes {
@@ -36,6 +76,7 @@ android {
         jvmTarget = "11"
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }
@@ -70,6 +111,8 @@ dependencies {
 
     implementation(project(":core:domain"))
     implementation(project(":core:data"))
+    implementation(project(":core:network"))
+    implementation(project(":core:security"))
 
     implementation(libs.androidx.core.ktx)
     implementation(platform(libs.androidx.compose.bom))

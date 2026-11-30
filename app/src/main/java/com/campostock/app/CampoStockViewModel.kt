@@ -27,7 +27,11 @@ import kotlinx.coroutines.launch
 class CampoStockViewModel(
     private val inventoryRepository: InventoryRepository,
     ordersRepository: OrdersRepository,
-    private val seedData: suspend () -> Unit
+    seedData: suspend () -> Unit,
+    initialRole: UserRole,
+    private val sellerName: String,
+    private val isDemo: Boolean,
+    private val closeDatabase: () -> Unit
 ) : ViewModel() {
     data class CartLine(val product: Product, val quantity: Int)
 
@@ -50,7 +54,7 @@ class CampoStockViewModel(
     private val _orders = MutableStateFlow<List<Order>>(emptyList())
     val orders: StateFlow<List<Order>> = _orders.asStateFlow()
 
-    private val _role = MutableStateFlow(UserRole.SELLER)
+    private val _role = MutableStateFlow(initialRole)
     val role: StateFlow<UserRole> = _role.asStateFlow()
 
     private val _cart = MutableStateFlow<Map<String, CartLine>>(emptyMap())
@@ -79,7 +83,7 @@ class CampoStockViewModel(
     }
 
     fun selectRole(role: UserRole) {
-        _role.value = role
+        if (isDemo) _role.value = role
     }
 
     fun updateOrderStatus(orderId: String, status: OrderStatus) {
@@ -159,7 +163,7 @@ class CampoStockViewModel(
                     Order(
                         id = "PED-${UUID.randomUUID()}",
                         customer = customer,
-                        sellerName = "Alex Rivera",
+                        sellerName = sellerName,
                         createdAtEpochMillis = System.currentTimeMillis(),
                         status = OrderStatus.PENDING_APPROVAL,
                         lines = lines.map {
@@ -193,6 +197,10 @@ class CampoStockViewModel(
 
     private fun showOrderMessage(message: String) {
         _orderEvents.trySend(OrderEvent.Message(message))
+    }
+
+    override fun onCleared() {
+        closeDatabase()
     }
 
     private fun OrderWriteResult.message(): String = when (this) {

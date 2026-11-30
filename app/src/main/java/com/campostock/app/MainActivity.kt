@@ -51,6 +51,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,9 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.campostock.data.local.CampoStockDatabase
-import com.campostock.data.repository.RoomInventoryRepository
-import com.campostock.data.repository.RoomOrdersRepository
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.campostock.domain.auth.AuthState
 import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderStatus
@@ -81,24 +81,82 @@ private val Canvas = Color(0xFFF7F8F5)
 private val Orange = Color(0xFFE6A142)
 
 class MainActivity : ComponentActivity() {
-    private val database by lazy { CampoStockDatabase.create(applicationContext) }
-    private val inventory by lazy { RoomInventoryRepository(database) }
-    private val orders by lazy { RoomOrdersRepository(database) }
-    private val viewModel: CampoStockViewModel by viewModels {
-        CampoStockViewModelFactory(inventory, orders) {
-            inventory.seedIfEmpty()
-            orders.seedIfEmpty()
-        }
+    private val demoViewModel: CampoStockViewModel by viewModels {
+        CampoStockViewModelFactory(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { CampoStockApp(viewModel) }
+        val authentication = (application as CampoStockApplication).authentication
+        setContent {
+            CampoStockTheme {
+                when (authentication) {
+                    AuthenticationSetup.Demo -> CampoStockApp(demoViewModel)
+                    AuthenticationSetup.Misconfigured -> AuthStartupScreen(
+                        "La configuración de Supabase está incompleta o no es válida."
+                    )
+
+                    is AuthenticationSetup.Connected -> ConnectedApp(authentication)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ConnectedApp(configuration: AuthenticationSetup.Connected) {
+        val factory = remember(configuration) { AuthViewModel.Factory(configuration.repository) }
+        val authViewModel: AuthViewModel = viewModel(factory = factory)
+        val session by authViewModel.session.collectAsStateWithLifecycle()
+        val form by authViewModel.form.collectAsStateWithLifecycle()
+        when (val current = session) {
+            AuthState.Restoring -> AuthStartupScreen(form.message, authViewModel::restoreSession)
+            AuthState.SignedOut -> SignInScreen(form, authViewModel::signIn)
+            is AuthState.SignedIn -> key(current.account) {
+                val workspace = authViewModel.workspaceFor(current.account)
+                val workspaceFactory = remember(configuration, current.account) {
+                    CampoStockViewModelFactory(
+                        applicationContext,
+                        current.account,
+                        configuration.projectUrl
+                    )
+                }
+                val workspaceViewModel: CampoStockViewModel = viewModel(
+                    viewModelStoreOwner = workspace,
+                    factory = workspaceFactory
+                )
+                CampoStockApp(
+                    viewModel = workspaceViewModel,
+                    accountEmail = current.account.email,
+                    authForm = form,
+                    onSignOut = authViewModel::signOut
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun CampoStockApp(viewModel: CampoStockViewModel) {
+private fun CampoStockTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = MaterialTheme.colorScheme.copy(
+            primary = Green,
+            onPrimary = Color.White,
+            background = Canvas,
+            surface = Color.White,
+            onSurface = Ink,
+            secondary = Orange
+        ),
+        content = content
+    )
+}
+
+@Composable
+private fun CampoStockApp(
+    viewModel: CampoStockViewModel,
+    accountEmail: String? = null,
+    authForm: AuthFormState = AuthFormState(),
+    onSignOut: () -> Unit = {}
+) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val products by viewModel.products.collectAsStateWithLifecycle()
     val orders by viewModel.orders.collectAsStateWithLifecycle()
@@ -122,78 +180,73 @@ private fun CampoStockApp(viewModel: CampoStockViewModel) {
         }
     }
 
-    MaterialTheme(
-        colorScheme =
-        MaterialTheme.colorScheme.copy(
-            primary = Green,
-            onPrimary = Color.White,
-            background = Canvas,
-            surface = Color.White,
-            onSurface = Ink,
-            secondary = Orange
-        )
-    ) {
-        Scaffold(
-            containerColor = Canvas,
-            topBar = { CampoTopBar { selectedTab = 4 } },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                NavigationBar(containerColor = Color.White) {
-                    val items =
-                        listOf(
-                            "Inicio" to Icons.Outlined.Storefront,
-                            "Catálogo" to Icons.Outlined.Inventory2,
-                            "Pedidos" to Icons.Outlined.ShoppingBag,
-                            "Perfil" to Icons.Outlined.PersonOutline
-                        )
-                    items.forEachIndexed { index, item ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = { Icon(item.second, contentDescription = item.first) },
-                            label = { Text(item.first) }
-                        )
-                    }
+    Scaffold(
+        containerColor = Canvas,
+        topBar = { CampoTopBar { selectedTab = 4 } },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                val items =
+                    listOf(
+                        "Inicio" to Icons.Outlined.Storefront,
+                        "Catálogo" to Icons.Outlined.Inventory2,
+                        "Pedidos" to Icons.Outlined.ShoppingBag,
+                        "Perfil" to Icons.Outlined.PersonOutline
+                    )
+                items.forEachIndexed { index, item ->
+                    NavigationBarItem(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        icon = { Icon(item.second, contentDescription = item.first) },
+                        label = { Text(item.first) }
+                    )
                 }
             }
-        ) { padding ->
-            when (selectedTab) {
-                0 -> DashboardScreen(
-                    products = products,
-                    orders = orders,
-                    role = role,
-                    decidingOrderIds = orderActions.decidingOrderIds,
-                    onOrderStatusChange = viewModel::updateOrderStatus,
-                    onStockChange = viewModel::adjustStock,
-                    onAddToCart = viewModel::addToCart,
-                    onCartClick = { selectedTab = 4 },
-                    onCatalogClick = { selectedTab = 1 },
-                    modifier = Modifier.padding(padding)
-                )
-                1 -> CatalogScreen(
-                    products,
-                    role,
-                    viewModel::adjustStock,
-                    viewModel::addToCart,
-                    Modifier.padding(padding)
-                )
-                2 -> OrdersScreen(
-                    orders,
-                    role,
-                    orderActions.decidingOrderIds,
-                    viewModel::updateOrderStatus,
-                    Modifier.padding(padding)
-                )
-                4 -> CartScreen(
-                    cart = cart,
-                    canEdit = role == UserRole.SELLER,
-                    isSaving = orderActions.saving,
-                    onQuantityChange = viewModel::updateCartQuantity,
-                    onSubmit = viewModel::submitDemoOrder,
-                    modifier = Modifier.padding(padding)
-                )
-                else -> ProfileScreen(role, viewModel::selectRole, Modifier.padding(padding))
-            }
+        }
+    ) { padding ->
+        when (selectedTab) {
+            0 -> DashboardScreen(
+                products = products,
+                orders = orders,
+                role = role,
+                decidingOrderIds = orderActions.decidingOrderIds,
+                onOrderStatusChange = viewModel::updateOrderStatus,
+                onStockChange = viewModel::adjustStock,
+                onAddToCart = viewModel::addToCart,
+                onCartClick = { selectedTab = 4 },
+                onCatalogClick = { selectedTab = 1 },
+                modifier = Modifier.padding(padding)
+            )
+            1 -> CatalogScreen(
+                products,
+                role,
+                viewModel::adjustStock,
+                viewModel::addToCart,
+                Modifier.padding(padding)
+            )
+            2 -> OrdersScreen(
+                orders,
+                role,
+                orderActions.decidingOrderIds,
+                viewModel::updateOrderStatus,
+                Modifier.padding(padding)
+            )
+            4 -> CartScreen(
+                cart = cart,
+                canEdit = role == UserRole.SELLER,
+                isSaving = orderActions.saving,
+                onQuantityChange = viewModel::updateCartQuantity,
+                onSubmit = viewModel::submitDemoOrder,
+                modifier = Modifier.padding(padding)
+            )
+            else -> ProfileScreen(
+                role = role,
+                onRoleSelected = viewModel::selectRole,
+                accountEmail = accountEmail,
+                authForm = authForm,
+                onSignOut = onSignOut,
+                modifier = Modifier.padding(padding)
+            )
         }
     }
 }
@@ -926,11 +979,26 @@ private val demoCustomers =
 private fun ProfileScreen(
     role: UserRole,
     onRoleSelected: (UserRole) -> Unit,
+    accountEmail: String?,
+    authForm: AuthFormState,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier.fillMaxSize().padding(20.dp)) {
         Text("Mi perfil", fontSize = 25.sp, color = Ink, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
+        if (accountEmail != null) {
+            Text(accountEmail, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(role.label, color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(20.dp))
+            Text("Sesión de Supabase. Los pedidos se guardan en este dispositivo.", color = Muted)
+            Spacer(Modifier.height(12.dp))
+            authForm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(onClick = onSignOut, enabled = !authForm.busy) {
+                Text(if (authForm.busy) "Cerrando sesión…" else "Cerrar sesión")
+            }
+            return@Column
+        }
         Text(
             if (role ==
                 UserRole.SELLER

@@ -14,11 +14,11 @@ abstract class CampoStockDatabase : RoomDatabase() {
     abstract fun dao(): CampoStockDao
 
     companion object {
-        fun create(context: Context): CampoStockDatabase = Room
+        fun create(context: Context, name: String = "campostock.db"): CampoStockDatabase = Room
             .databaseBuilder(
                 context.applicationContext,
                 CampoStockDatabase::class.java,
-                "campostock.db"
+                name
             ).build()
     }
 }
