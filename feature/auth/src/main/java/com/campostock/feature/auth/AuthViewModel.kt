@@ -1,44 +1,24 @@
-package com.campostock.app
+package com.campostock.feature.auth
 
-import android.util.Patterns
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
-import com.campostock.domain.auth.AuthAccount
 import com.campostock.domain.auth.AuthRepository
 import com.campostock.domain.auth.AuthResult
-import com.campostock.domain.auth.AuthState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal data class AuthFormState(val busy: Boolean = false, val message: String? = null)
+data class AuthFormState(val busy: Boolean = false, val message: String? = null)
 
-internal class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
+class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
     val session = repository.state
 
     private val _form = MutableStateFlow(AuthFormState())
     val form = _form.asStateFlow()
 
-    private var workspace: AccountWorkspace? = null
-
     init {
-        viewModelScope.launch {
-            session.collect { current ->
-                if (current !is AuthState.SignedIn) clearWorkspace()
-            }
-        }
         restoreSession()
-    }
-
-    fun workspaceFor(account: AuthAccount): ViewModelStoreOwner {
-        val current = workspace
-        if (current != null && current.account == account) return current
-        clearWorkspace()
-        return AccountWorkspace(account).also { workspace = it }
     }
 
     fun restoreSession() {
@@ -59,7 +39,7 @@ internal class AuthViewModel(private val repository: AuthRepository) : ViewModel
     fun signIn(email: String, password: String) {
         if (_form.value.busy) return
         val address = email.trim()
-        if (!Patterns.EMAIL_ADDRESS.matcher(address).matches() || password.isBlank()) {
+        if (!emailPattern.matches(address) || password.isBlank()) {
             _form.value = AuthFormState(message = "Ingresa un correo válido y tu contraseña.")
             return
         }
@@ -100,25 +80,10 @@ internal class AuthViewModel(private val repository: AuthRepository) : ViewModel
             }
         }
     }
-
-    override fun onCleared() {
-        clearWorkspace()
-    }
-
-    private fun clearWorkspace() {
-        workspace?.viewModelStore?.clear()
-        workspace = null
-    }
-
-    private class AccountWorkspace(val account: AuthAccount) : ViewModelStoreOwner {
-        override val viewModelStore = ViewModelStore()
-    }
-
-    class Factory(private val repository: AuthRepository) : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass == AuthViewModel::class.java)
-            return AuthViewModel(repository) as T
-        }
-    }
 }
+
+// Match android.util.Patterns.EMAIL_ADDRESS on both Android and the JVM.
+private val emailPattern = Regex(
+    """[a-zA-Z0-9+._%\-]{1,256}@[a-zA-Z0-9][a-zA-Z0-9\-]{0,64}""" +
+        """(\.[a-zA-Z0-9][a-zA-Z0-9\-]{0,25})+"""
+)

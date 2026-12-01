@@ -18,6 +18,7 @@ import com.campostock.domain.model.UserRole
 import com.campostock.domain.sync.RemoteWorkspace
 import com.campostock.domain.sync.WorkspaceFailure
 import com.campostock.domain.sync.WorkspaceRequestException
+import com.campostock.feature.orders.OrderWorkspace
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -30,32 +31,35 @@ internal class ConnectedWorkspace(
     private val account: AuthAccount,
     private val auth: AuthRepository,
     private val remote: RemoteWorkspace
-) : AutoCloseable {
+) : OrderWorkspace,
+    AutoCloseable {
     private val workspaceKey = accountWorkspaceKey(projectUrl, account.id)
     private val workManager by lazy { WorkManager.getInstance(context.applicationContext) }
     private val mutations = Mutex()
 
     val local = CampoStockLocalData(context, workspaceDatabaseName(workspaceKey), account.role)
+    override val customers = local.customers
+    override val outboxErrors = local.outboxErrors
 
-    suspend fun refresh() = mutations.withLock {
+    override suspend fun refresh() = mutations.withLock {
         requireSession()
         val snapshot = remote.readWorkspace(account.id)
         requireSession()
         local.applySnapshot(snapshot)
     }
 
-    suspend fun schedulePending() {
+    override suspend fun schedulePending() {
         if (account.role != UserRole.SELLER || !auth.matches(account)) return
         for (orderId in local.pendingOrderIds()) scheduleOrder(orderId)
     }
 
-    suspend fun scheduleOrder(orderId: String) {
+    override suspend fun scheduleOrder(orderId: String) {
         if (account.role == UserRole.SELLER && auth.matches(account)) {
             enqueueOrder(orderId, ExistingWorkPolicy.KEEP)
         }
     }
 
-    suspend fun retryOrder(orderId: String) {
+    override suspend fun retryOrder(orderId: String) {
         requireSession(UserRole.SELLER)
         local.retryOutbox(orderId)
         // The previous worker may still be finishing after persisting the visible error.
@@ -69,14 +73,14 @@ internal class ConnectedWorkspace(
         }
     }
 
-    suspend fun decideOrder(orderId: String, status: OrderStatus) = mutations.withLock {
+    override suspend fun decideOrder(orderId: String, status: OrderStatus) = mutations.withLock {
         requireSession(UserRole.SUPERVISOR)
         remote.decideOrder(account.id, orderId, status)
         requireSession(UserRole.SUPERVISOR)
         local.cacheDecision(orderId, status)
     }
 
-    suspend fun adjustStock(sku: String, difference: Int) = mutations.withLock {
+    override suspend fun adjustStock(sku: String, difference: Int) = mutations.withLock {
         requireSession(UserRole.ADMIN)
         val product = remote.adjustStock(account.id, sku, difference)
         requireSession(UserRole.ADMIN)
