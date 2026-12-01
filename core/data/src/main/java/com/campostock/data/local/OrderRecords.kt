@@ -1,5 +1,6 @@
 package com.campostock.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
@@ -19,7 +20,8 @@ data class OrderRecord(
     val createdAtEpochMillis: Long,
     val status: String,
     val totalInCents: Long,
-    val pendingSync: Boolean
+    val pendingSync: Boolean,
+    @ColumnInfo(defaultValue = "NULL") val cachedForRole: String? = null
 )
 
 @Entity(tableName = "order_lines", indices = [Index("orderId")])
@@ -36,4 +38,11 @@ data class OrderWithLines(
     @Embedded val order: OrderRecord,
     @Relation(parentColumn = "id", entityColumn = "orderId")
     val lines: List<OrderLineRecord>
+)
+
+data class ConnectedOrderWithLines(
+    @Embedded val order: OrderRecord,
+    @Relation(parentColumn = "id", entityColumn = "orderId")
+    val lines: List<OrderLineRecord>,
+    val queued: Boolean
 )

@@ -13,6 +13,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.Tag
 
 internal interface SupabaseAuthApi {
     @POST("auth/v1/token?grant_type=password")
@@ -27,7 +28,7 @@ internal interface SupabaseAuthApi {
 
 internal interface SupabaseUserApi {
     @GET("auth/v1/user")
-    suspend fun getUser(): Response<SupabaseUser>
+    suspend fun getUser(@Tag account: ExpectedAccount): Response<SupabaseUser>
 }
 
 internal class PasswordGrant(

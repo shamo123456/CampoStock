@@ -12,16 +12,17 @@ Aplicación Android de demostración para gestión de inventario y pedidos B2B e
 
 ## Tecnologías
 
-CampoStock usa Kotlin, Jetpack Compose, Navigation Compose, ViewModel/StateFlow, Room, Retrofit, OkHttp,
-Supabase Auth opcional, DataStore cifrado y GitHub Actions.
+CampoStock usa Kotlin, Jetpack Compose, Navigation Compose, ViewModel/StateFlow, Room,
+WorkManager, Retrofit, OkHttp, Supabase Auth opcional, DataStore cifrado y GitHub Actions.
 
 La estructura separa `:core:domain` (modelos, repositorios y casos de uso) de `:core:data`
 (Room y repositorios locales). `:app` coordina la navegación con rutas tipadas.
 `:feature:catalog` contiene el catálogo y `:core:ui` comparte el tema y formato monetario.
-`:core:network` implementa Supabase Auth y `:core:security` guarda la sesión cifrada con una
-clave de Android Keystore. El catálogo y los pedidos se guardan localmente. Al guardar un
-pedido se comprueba el stock. Al aprobarlo se vuelve a comprobar y se descuenta en la misma
-transacción que actualiza el estado. La sincronización de pedidos con Supabase está pendiente.
+`:core:network` implementa Supabase Auth y la API de inventario y pedidos. `:core:security`
+guarda la sesión cifrada con una clave de Android Keystore. Room guarda el catálogo, los
+clientes y la cola de pedidos por cuenta. En el modo conectado, WorkManager envía los pedidos
+pendientes al recuperar la conexión. Supabase comprueba y descuenta el stock en la misma
+transacción que aprueba el pedido.
 
 ## Desarrollo local
 
@@ -79,8 +80,23 @@ pedidos y solo el administrador ajusta stock. Reintentar un envío con el mismo 
 reutiliza el pedido registrado. Repetir una aprobación no vuelve a descontar inventario.
 
 La [prueba SQL](supabase/tests/inventario_y_pedidos.sql) usa datos de prueba dentro de una
-transacción que se revierte. La app conectará estas operaciones y la cola offline en la
-siguiente etapa.
+transacción que se revierte.
+
+## Probar la sincronización en Android
+
+Compila la app con la URL y la clave publicable configuradas. En el modo conectado, pulsa
+**Actualizar** para descargar el catálogo y los clientes antes de probar el flujo sin internet.
+
+1. Entra como vendedor, desconecta internet y guarda un pedido. Debe aparecer como **Por enviar**.
+2. Recupera la conexión. Espera a que desaparezca **Por enviar** antes de cerrar sesión.
+3. Entra como supervisor y abre **Pedidos**. Intenta aprobar sin internet y comprueba que el
+   estado permanece pendiente. Recupera la conexión y aprueba el mismo pedido.
+4. Entra como vendedor y actualiza. Comprueba el estado **Aprobado** y el descuento de stock.
+
+Si el servidor detecta un problema al recibir un pedido, la app conserva el pedido local y
+muestra el motivo en **Pedidos**. Allí puedes pulsar **Reintentar envío**.
+La actualización conserva los pedidos anteriores de Room. La cola se crea para los pedidos
+nuevos del vendedor en el modo conectado.
 
 ## Pruebas
 
