@@ -64,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -153,7 +155,7 @@ class MainActivity : ComponentActivity() {
                     CampoStockViewModelFactory(
                         applicationContext,
                         current.account,
-                        configuration.projectUrl
+                        configuration
                     )
                 }
                 val workspaceViewModel: CampoStockViewModel = viewModel(
@@ -185,7 +187,18 @@ private fun CampoStockApp(
     val role by viewModel.role.collectAsStateWithLifecycle()
     val cart by viewModel.cart.collectAsStateWithLifecycle()
     val orderActions by viewModel.orderActions.collectAsStateWithLifecycle()
+    val sync by viewModel.sync.collectAsStateWithLifecycle()
+    val customers by viewModel.customers.collectAsStateWithLifecycle()
+    val outboxErrors by viewModel.outboxErrors.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val onRetryUpload = if (viewModel.isConnected) viewModel::retryUpload else null
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshWorkspace() }
+    LaunchedEffect(entry?.destination) {
+        if (entry?.destination?.hasRoute<OrdersRoute>() == true) {
+            viewModel.refreshWorkspace()
+        }
+    }
 
     LaunchedEffect(viewModel, navController) {
         viewModel.orderEvents.collect { event ->
@@ -194,7 +207,13 @@ private fun CampoStockApp(
                     if (navController.currentDestination?.hasRoute<CartRoute>() == true) {
                         navController.openTab(OrdersRoute)
                     }
-                    snackbarHostState.showSnackbar("Pedido guardado en el dispositivo.")
+                    snackbarHostState.showSnackbar(
+                        if (viewModel.isConnected) {
+                            "Pedido guardado. Se enviará cuando haya conexión."
+                        } else {
+                            "Pedido guardado en el dispositivo."
+                        }
+                    )
                 }
 
                 is CampoStockViewModel.OrderEvent.Message -> {
@@ -206,7 +225,19 @@ private fun CampoStockApp(
 
     Scaffold(
         containerColor = Canvas,
-        topBar = { CampoTopBar { navController.openCart() } },
+        topBar = {
+            Column {
+                CampoTopBar { navController.openCart() }
+                if (viewModel.isConnected) {
+                    WorkspaceSyncBar(
+                        sync = sync,
+                        queuedOrders = orders.count { it.pendingSync && it.id !in outboxErrors },
+                        failedOrders = outboxErrors.size,
+                        onRefresh = viewModel::refreshWorkspace
+                    )
+                }
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
@@ -238,7 +269,9 @@ private fun CampoStockApp(
                     onCartClick = { navController.openCart() },
                     onCatalogClick = { navController.openTab(CatalogRoute) },
                     onOrdersClick = { navController.openTab(OrdersRoute) },
-                    accountEmail = accountEmail
+                    accountEmail = accountEmail,
+                    outboxErrors = outboxErrors,
+                    onRetryUpload = onRetryUpload
                 )
             }
             composable<CatalogRoute> {
@@ -251,19 +284,22 @@ private fun CampoStockApp(
             }
             composable<OrdersRoute> {
                 OrdersScreen(
-                    orders,
-                    role,
-                    orderActions.decidingOrderIds,
-                    viewModel::updateOrderStatus
+                    orders = orders,
+                    role = role,
+                    decidingOrderIds = orderActions.decidingOrderIds,
+                    onStatusChange = viewModel::updateOrderStatus,
+                    outboxErrors = outboxErrors,
+                    onRetryUpload = onRetryUpload
                 )
             }
             composable<CartRoute> {
                 CartScreen(
                     cart = cart,
+                    customers = if (viewModel.isConnected) customers else demoCustomers,
                     canEdit = role == UserRole.SELLER,
                     isSaving = orderActions.saving,
                     onQuantityChange = viewModel::updateCartQuantity,
-                    onSubmit = viewModel::submitDemoOrder
+                    onSubmit = viewModel::submitOrder
                 )
             }
             composable<ProfileRoute> {
@@ -275,6 +311,36 @@ private fun CampoStockApp(
                     onSignOut = onSignOut
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSyncBar(
+    sync: CampoStockViewModel.SyncUiState,
+    queuedOrders: Int,
+    failedOrders: Int,
+    onRefresh: () -> Unit
+) {
+    val label = when {
+        sync.refreshing -> "Actualizando datos…"
+        sync.message != null -> sync.message
+        failedOrders > 0 -> "Envíos pendientes de revisión: $failedOrders"
+        queuedOrders > 0 -> "Pedidos por enviar: $queuedOrders"
+        else -> "Datos de Supabase"
+    }
+    Surface(color = GreenSoft) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                modifier = Modifier.weight(1f),
+                color = Ink,
+                fontSize = 12.sp
+            )
+            TextButton(onClick = onRefresh, enabled = !sync.refreshing) { Text("Actualizar") }
         }
     }
 }
@@ -348,6 +414,8 @@ private fun DashboardScreen(
     onCatalogClick: () -> Unit,
     onOrdersClick: () -> Unit,
     accountEmail: String?,
+    outboxErrors: Map<String, String>,
+    onRetryUpload: ((String) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val name = accountEmail?.substringBefore('@')
@@ -390,7 +458,9 @@ private fun DashboardScreen(
                 }
             }
         }
-        item { OfflineBanner(orders.count { it.pendingSync }) }
+        if (accountEmail == null) {
+            item { OfflineBanner(orders.count { it.pendingSync }) }
+        }
         item { SalesSummary(orders) }
         item {
             SectionHeader("Accesos rápidos")
@@ -416,9 +486,16 @@ private fun DashboardScreen(
             SectionHeader("Pedidos recientes", "Ver todos", onOrdersClick)
             Spacer(Modifier.height(10.dp))
         }
-        items(orders.take(3), key = {
-            it.id
-        }) { order -> OrderCard(order, role, order.id in decidingOrderIds, onOrderStatusChange) }
+        items(orders.take(3), key = { it.id }) { order ->
+            OrderCard(
+                order,
+                role,
+                order.id in decidingOrderIds,
+                onOrderStatusChange,
+                outboxErrors[order.id],
+                onRetryUpload
+            )
+        }
         item {
             SectionHeader("Productos destacados", "Catálogo", onCatalogClick)
             Spacer(Modifier.height(10.dp))
@@ -586,7 +663,9 @@ private fun OrderCard(
     order: Order,
     role: UserRole,
     isDeciding: Boolean,
-    onStatusChange: (String, OrderStatus) -> Unit
+    onStatusChange: (String, OrderStatus) -> Unit,
+    uploadError: String?,
+    onRetryUpload: ((String) -> Unit)?
 ) {
     Card(
         shape = RoundedCornerShape(15.dp),
@@ -636,6 +715,15 @@ private fun OrderCard(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (onRetryUpload != null && order.pendingSync && uploadError == null) {
+                    Text("Por enviar", color = Muted, fontSize = 10.sp)
+                }
+            }
+        }
+        if (role == UserRole.SELLER && uploadError != null && onRetryUpload != null) {
+            Column(Modifier.padding(horizontal = 14.dp)) {
+                Text(uploadError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                TextButton(onClick = { onRetryUpload(order.id) }) { Text("Reintentar envío") }
             }
         }
         if (role == UserRole.SUPERVISOR && order.status == OrderStatus.PENDING_APPROVAL) {
@@ -684,6 +772,8 @@ private fun OrdersScreen(
     role: UserRole,
     decidingOrderIds: Set<String>,
     onStatusChange: (String, OrderStatus) -> Unit,
+    outboxErrors: Map<String, String>,
+    onRetryUpload: ((String) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -694,14 +784,32 @@ private fun OrdersScreen(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 10.dp)
         )
-        Text("Seguimiento de tus ventas", color = Muted, fontSize = 13.sp)
+        Text(
+            if (role == UserRole.SUPERVISOR && onRetryUpload != null) {
+                "Conéctate a internet para aprobar o rechazar pedidos."
+            } else {
+                "Seguimiento de tus pedidos"
+            },
+            color = Muted,
+            fontSize = 13.sp
+        )
         Spacer(Modifier.height(16.dp))
+        if (orders.isEmpty()) {
+            Text("Todavía no hay pedidos.", color = Muted, fontSize = 14.sp)
+        }
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
             items(orders, key = { it.id }) { order ->
-                OrderCard(order, role, order.id in decidingOrderIds, onStatusChange)
+                OrderCard(
+                    order,
+                    role,
+                    order.id in decidingOrderIds,
+                    onStatusChange,
+                    outboxErrors[order.id],
+                    onRetryUpload
+                )
             }
         }
     }
@@ -710,15 +818,16 @@ private fun OrdersScreen(
 @Composable
 private fun CartScreen(
     cart: Map<String, CampoStockViewModel.CartLine>,
+    customers: List<Customer>,
     canEdit: Boolean,
     isSaving: Boolean,
     onQuantityChange: (String, Int) -> Unit,
     onSubmit: (Customer) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedCustomerId by rememberSaveable { mutableStateOf(demoCustomers.first().id) }
-    val selectedCustomer = demoCustomers.firstOrNull { it.id == selectedCustomerId }
-        ?: demoCustomers.first()
+    var selectedCustomerId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCustomer = customers.firstOrNull { it.id == selectedCustomerId }
+        ?: customers.firstOrNull()
     val total = cart.values.sumOf { it.product.priceInCents * it.quantity }
     val editEnabled = canEdit && !isSaving
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -794,9 +903,12 @@ private fun CartScreen(
                 Spacer(Modifier.height(4.dp))
                 Text("Cliente", color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Spacer(Modifier.height(6.dp))
+                if (customers.isEmpty()) {
+                    Text("Actualiza los datos para descargar clientes.", color = Muted)
+                }
             }
-            items(demoCustomers, key = { it.id }) { customer ->
-                val selected = selectedCustomer.id == customer.id
+            items(customers, key = { it.id }) { customer ->
+                val selected = selectedCustomer?.id == customer.id
                 Surface(
                     modifier = Modifier.fillMaxWidth().clickable(enabled = editEnabled) {
                         selectedCustomerId = customer.id
@@ -833,7 +945,10 @@ private fun CartScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
-            Button(onClick = { onSubmit(selectedCustomer) }, enabled = editEnabled) {
+            Button(
+                onClick = { selectedCustomer?.let(onSubmit) },
+                enabled = editEnabled && selectedCustomer != null
+            ) {
                 Text(if (isSaving) "Guardando…" else "Guardar pedido")
             }
         }
@@ -884,7 +999,7 @@ private fun ProfileScreen(
             Text(accountEmail, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
             Text(role.label, color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(20.dp))
-            Text("Sesión de Supabase. Los pedidos se guardan en este dispositivo.", color = Muted)
+            Text("Sesión de Supabase", color = Muted)
             Spacer(Modifier.height(12.dp))
             authForm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = onSignOut, enabled = !authForm.busy) {

@@ -4,6 +4,9 @@ import com.campostock.domain.auth.AuthAccount
 import com.campostock.domain.auth.AuthRepository
 import com.campostock.domain.auth.AuthResult
 import com.campostock.domain.auth.AuthState
+import com.campostock.domain.sync.RemoteWorkspace
+import com.campostock.domain.sync.WorkspaceFailure
+import com.campostock.domain.sync.WorkspaceRequestException
 import com.campostock.security.SessionStore
 import com.campostock.security.StoredSession
 import com.google.gson.JsonParseException
@@ -48,6 +51,7 @@ class SupabaseAuthRepository(
 
     private val authApi: SupabaseAuthApi
     private val userApi: SupabaseUserApi
+    val workspace: RemoteWorkspace
 
     init {
         require(publishableKey.isNotBlank())
@@ -79,11 +83,17 @@ class SupabaseAuthRepository(
 
         val protectedClient = publicClient.newBuilder()
             .addInterceptor { chain ->
-                val session = activeSession ?: throw IOException("There is no active session")
-                val request = chain.request().newBuilder()
+                val original = chain.request()
+                val session = sessionFor(original.expectedAccount())
+                val request = original.newBuilder()
                     .header("Authorization", session.authorization)
                     .tag(RequestSession::class.java, RequestSession(session.generation))
                     .build()
+                chain.proceed(request)
+            }
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                sessionFor(request.expectedAccount())
                 chain.proceed(request)
             }
             .authenticator { _, response -> retryUnauthorized(response) }
@@ -92,7 +102,13 @@ class SupabaseAuthRepository(
         val retrofit = Retrofit.Builder().baseUrl(baseUrl)
             .addConverterFactory(GsonConverterFactory.create())
         authApi = retrofit.client(publicClient).build().create(SupabaseAuthApi::class.java)
-        userApi = retrofit.client(protectedClient).build().create(SupabaseUserApi::class.java)
+        val protectedRetrofit = retrofit.client(protectedClient).build()
+        userApi = protectedRetrofit.create(SupabaseUserApi::class.java)
+        workspace = SupabaseWorkspace(
+            api = protectedRetrofit.create(SupabaseWorkspaceApi::class.java),
+            bindAccount = ::bindWorkspaceAccount,
+            verifyAccount = { sessionFor(it) }
+        )
     }
 
     override suspend fun restore() {
@@ -112,7 +128,7 @@ class SupabaseAuthRepository(
         }
 
         val response = try {
-            userApi.getUser()
+            userApi.getUser(ExpectedAccount(restored.stored.account.id, restored.generation))
         } catch (error: SSLException) {
             throw error
         } catch (_: IOException) {
@@ -195,6 +211,7 @@ class SupabaseAuthRepository(
 
     private fun retryUnauthorized(response: Response): Request? {
         val request = response.request
+        val expected = request.expectedAccount()
         val session = request.tag(RequestSession::class.java) ?: return null
         val body = request.body
         if (session.retried || body?.isOneShot() == true || body?.isDuplex() == true) return null
@@ -202,16 +219,45 @@ class SupabaseAuthRepository(
         val refreshed = runBlocking {
             refreshes.withLock {
                 val current = activeSession ?: return@withLock null
-                if (current.generation != session.generation) return@withLock null
+                if (current.generation != session.generation || !current.matches(expected)) {
+                    return@withLock null
+                }
                 if (current.authorization != sentToken) current else refresh(current)
             }
         } ?: return null
-        if (activeSession?.generation != refreshed.generation) return null
+        if (activeSession?.matches(expected) != true) return null
         return request.newBuilder()
             .header("Authorization", refreshed.authorization)
             .tag(RequestSession::class.java, session.copy(retried = true))
             .build()
     }
+
+    private fun bindWorkspaceAccount(accountId: String): ExpectedAccount {
+        val account = (state.value as? AuthState.SignedIn)?.account
+            ?: throw WorkspaceRequestException(WorkspaceFailure.AUTH_REQUIRED)
+        val active = activeSession
+            ?: throw WorkspaceRequestException(WorkspaceFailure.AUTH_REQUIRED)
+        if (accountId != account.id || account != active.stored.account) {
+            throw WorkspaceRequestException(WorkspaceFailure.SESSION_CHANGED)
+        }
+        return ExpectedAccount(accountId, active.generation, account.role)
+    }
+
+    private fun sessionFor(expected: ExpectedAccount): ActiveSession {
+        val active = activeSession ?: throw AccountBindingException(WorkspaceFailure.AUTH_REQUIRED)
+        if (!active.matches(expected)) {
+            throw AccountBindingException(WorkspaceFailure.SESSION_CHANGED)
+        }
+        return active
+    }
+
+    private fun ActiveSession.matches(expected: ExpectedAccount): Boolean =
+        generation == expected.generation &&
+            stored.account.id == expected.id &&
+            (expected.role == null || stored.account.role == expected.role)
+
+    private fun Request.expectedAccount(): ExpectedAccount = tag(ExpectedAccount::class.java)
+        ?: throw AccountBindingException(WorkspaceFailure.AUTH_REQUIRED)
 
     private suspend fun refresh(current: ActiveSession): ActiveSession? {
         val response = try {

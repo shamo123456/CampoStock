@@ -1,7 +1,6 @@
 package com.campostock.app
 
 import android.app.Application
-import com.campostock.domain.auth.AuthRepository
 import com.campostock.network.SupabaseAuthRepository
 import com.campostock.security.EncryptedSessionStore
 import okhttp3.CertificatePinner
@@ -56,6 +55,6 @@ class CampoStockApplication : Application() {
 internal sealed interface AuthenticationSetup {
     data object Demo : AuthenticationSetup
     data object Misconfigured : AuthenticationSetup
-    data class Connected(val projectUrl: String, val repository: AuthRepository) :
+    data class Connected(val projectUrl: String, val repository: SupabaseAuthRepository) :
         AuthenticationSetup
 }

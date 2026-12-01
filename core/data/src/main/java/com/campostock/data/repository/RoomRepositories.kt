@@ -3,20 +3,26 @@ package com.campostock.data.repository
 import androidx.room.withTransaction
 import com.campostock.data.local.CampoStockDatabase
 import com.campostock.data.local.OrderLineRecord
-import com.campostock.data.local.OrderRecord
+import com.campostock.data.local.OutboxRecord
 import com.campostock.data.local.ProductRecord
+import com.campostock.data.local.toDomain
+import com.campostock.data.local.toRecord
 import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderLine
 import com.campostock.domain.model.OrderStatus
 import com.campostock.domain.model.OrderWriteResult
 import com.campostock.domain.model.Product
+import com.campostock.domain.model.UserRole
 import com.campostock.domain.repository.InventoryRepository
 import com.campostock.domain.repository.OrdersRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-class RoomInventoryRepository(private val database: CampoStockDatabase) : InventoryRepository {
+class RoomInventoryRepository(
+    private val database: CampoStockDatabase,
+    private val connected: Boolean = false
+) : InventoryRepository {
     private val dao = database.dao()
 
     override fun observeProducts(): Flow<List<Product>> = dao.observeProducts().map { rows ->
@@ -28,65 +34,74 @@ class RoomInventoryRepository(private val database: CampoStockDatabase) : Invent
             it.toDomain()
         }
 
-    override suspend fun adjustStock(sku: String, difference: Int) =
-        dao.adjustStock(sku, difference)
+    override suspend fun adjustStock(sku: String, difference: Int) {
+        if (!connected) dao.adjustStock(sku, difference)
+    }
 
     suspend fun seedIfEmpty() {
-        database.withTransaction {
+        if (connected) return
+        database.withTransaction<Unit> {
             if (dao.productCount() == 0) dao.insertProducts(demoProducts)
         }
     }
 }
 
-class RoomOrdersRepository(private val database: CampoStockDatabase) : OrdersRepository {
+class RoomOrdersRepository(
+    private val database: CampoStockDatabase,
+    private val connectedRole: UserRole? = null
+) : OrdersRepository {
     private val dao = database.dao()
 
     suspend fun seedIfEmpty() {
-        database.withTransaction {
+        if (connectedRole != null) return
+        database.withTransaction<Unit> {
             if (dao.orderCount() == 0) {
                 demoOrders().forEach { order -> check(insertOrder(order)) }
             }
         }
     }
 
-    override fun observeOrders(): Flow<List<Order>> = dao.observeOrders().map { rows ->
-        rows.map { row ->
-            val record = row.order
-            Order(
-                id = record.id,
-                customer =
-                Customer(
-                    record.customerId,
-                    record.customerName,
-                    record.customerTaxId,
-                    record.customerAddress,
-                    record.customerDistrict,
-                    record.customerPhone
-                ),
-                sellerName = record.sellerName,
-                createdAtEpochMillis = record.createdAtEpochMillis,
-                status = OrderStatus.valueOf(record.status),
-                lines = row.lines.map(OrderLineRecord::toDomain),
-                totalInCents = record.totalInCents,
-                pendingSync = record.pendingSync
-            )
+    override fun observeOrders(): Flow<List<Order>> {
+        val role = connectedRole
+        return if (role == null) {
+            dao.observeOrders().map { rows -> rows.map { it.order.toDomain(it.lines) } }
+        } else {
+            dao.observeConnectedOrders(role.name).map { rows ->
+                rows.map { it.order.toDomain(it.lines).copy(pendingSync = it.queued) }
+            }
         }
     }
 
     override suspend fun saveOrder(order: Order): OrderWriteResult = database.withTransaction {
+        if (connectedRole != null && connectedRole != UserRole.SELLER) {
+            return@withTransaction OrderWriteResult.Forbidden
+        }
         if (order.id.isBlank() || order.status != OrderStatus.PENDING_APPROVAL) {
             return@withTransaction OrderWriteResult.InvalidOrder
         }
         val quantities = order.lines.requestedQuantities()
             ?: return@withTransaction OrderWriteResult.InvalidOrder
+        val invalidConnectedOrder = connectedRole != null &&
+            (
+                !connectedOrderId.matches(order.id) ||
+                    quantities.size != order.lines.size ||
+                    !dao.hasCustomer(order.customer.id)
+                )
+        if (invalidConnectedOrder) {
+            return@withTransaction OrderWriteResult.InvalidOrder
+        }
         val unavailable = findInsufficientStock(quantities)
         if (unavailable != null) return@withTransaction unavailable
 
-        if (insertOrder(order)) OrderWriteResult.Success else OrderWriteResult.AlreadyExists
+        val queuedOrder = if (connectedRole != null) order.copy(pendingSync = true) else order
+        if (!insertOrder(queuedOrder)) return@withTransaction OrderWriteResult.AlreadyExists
+        if (connectedRole != null) dao.enqueueOrder(OutboxRecord(order.id))
+        OrderWriteResult.Success
     }
 
-    override suspend fun updateStatus(orderId: String, status: OrderStatus): OrderWriteResult =
-        database.withTransaction {
+    override suspend fun updateStatus(orderId: String, status: OrderStatus): OrderWriteResult {
+        if (connectedRole != null) return OrderWriteResult.Forbidden
+        return database.withTransaction {
             if (status != OrderStatus.APPROVED && status != OrderStatus.REJECTED) {
                 return@withTransaction OrderWriteResult.InvalidOrder
             }
@@ -111,6 +126,7 @@ class RoomOrdersRepository(private val database: CampoStockDatabase) : OrdersRep
             check(dao.updateOrderStatus(orderId, pendingStatus, status.name) == 1)
             OrderWriteResult.Success
         }
+    }
 
     private suspend fun findInsufficientStock(
         quantities: Map<String, Long>
@@ -123,48 +139,21 @@ class RoomOrdersRepository(private val database: CampoStockDatabase) : OrdersRep
     }
 
     private suspend fun insertOrder(order: Order): Boolean {
-        val rowId = dao.insertOrder(
-            OrderRecord(
-                id = order.id,
-                customerId = order.customer.id,
-                customerName = order.customer.name,
-                customerTaxId = order.customer.taxId,
-                customerAddress = order.customer.address,
-                customerDistrict = order.customer.district,
-                customerPhone = order.customer.phone,
-                sellerName = order.sellerName,
-                createdAtEpochMillis = order.createdAtEpochMillis,
-                status = order.status.name,
-                totalInCents = order.totalInCents,
-                pendingSync = order.pendingSync
-            )
-        )
+        val rowId = dao.insertOrder(order.toRecord())
         if (rowId == -1L) return false
 
-        dao.insertLines(
-            order.lines.map { line ->
-                OrderLineRecord(
-                    orderId = order.id,
-                    sku = line.sku,
-                    productName = line.productName,
-                    quantity = line.quantity,
-                    unitPriceInCents = line.unitPriceInCents
-                )
-            }
-        )
+        dao.insertLines(order.lines.map { it.toRecord(order.id) })
         return true
     }
 }
+
+private val connectedOrderId =
+    Regex("PED-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 private fun List<OrderLine>.requestedQuantities(): Map<String, Long>? {
     if (isEmpty() || any { it.sku.isBlank() || it.quantity <= 0 }) return null
     return groupingBy(OrderLine::sku).fold(0L) { total, line -> total + line.quantity }
 }
-
-private fun OrderLineRecord.toDomain() = OrderLine(sku, productName, quantity, unitPriceInCents)
-
-private fun ProductRecord.toDomain() =
-    Product(sku, name, description, category, unit, priceInCents, stock, warehouse, emoji)
 
 private val demoProducts =
     listOf(
