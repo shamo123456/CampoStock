@@ -37,8 +37,16 @@ jobs:
       - name: Check Kotlin style
         run: ./gradlew ktlintCheck
 
-      - name: Run unit tests
-        run: ./gradlew :core:domain:test testDebugUnitTest
+      - name: Run unit tests and generate JaCoCo reports
+        run: ./gradlew testDebugUnitTest jacocoCoverageReport
+
+      - name: Upload JaCoCo reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: CampoStock-JaCoCo-${{ github.sha }}
+          path: build/reports/jacoco
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Prepare release signing key
         id: signing

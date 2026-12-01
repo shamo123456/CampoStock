@@ -13,11 +13,17 @@ Aplicación Android de demostración para gestión de inventario y pedidos B2B e
 ## Tecnologías
 
 CampoStock usa Kotlin, Jetpack Compose, Navigation Compose, ViewModel/StateFlow, Room,
-WorkManager, Retrofit, OkHttp, Supabase Auth opcional, DataStore cifrado y GitHub Actions.
+WorkManager, Retrofit, OkHttp, Supabase Auth opcional, DataStore cifrado, Koin y GitHub Actions.
 
 La estructura separa `:core:domain` (modelos, repositorios y casos de uso) de `:core:data`
-(Room y repositorios locales). `:app` coordina la navegación con rutas tipadas.
-`:feature:catalog` contiene el catálogo y `:core:ui` comparte el tema y formato monetario.
+(Room y repositorios locales). `:app` coordina las rutas, las dependencias de Koin y el ciclo
+de vida del espacio de trabajo de cada cuenta.
+
+- `:feature:auth` contiene el inicio de sesión y su `AuthViewModel`.
+- `:feature:catalog` contiene el catálogo.
+- `:feature:orders` contiene la lista de pedidos, el carrito y su `OrdersViewModel`.
+- `:core:ui` comparte el tema y el formato monetario.
+
 `:core:network` implementa Supabase Auth y la API de inventario y pedidos. `:core:security`
 guarda la sesión cifrada con una clave de Android Keystore. Room guarda el catálogo, los
 clientes y la cola de pedidos por cuenta. En el modo conectado, WorkManager envía los pedidos
@@ -100,5 +106,18 @@ nuevos del vendedor en el modo conectado.
 
 ## Pruebas
 
-GitHub Actions ejecuta `:core:domain:test` y `testDebugUnitTest`. Con un emulador o dispositivo
-Android conectado, `connectedDebugAndroidTest` ejecuta las pruebas de Compose, Room y Keystore.
+GitHub Actions ejecuta las pruebas unitarias y publica los informes HTML y XML de JaCoCo en
+el artefacto `CampoStock-JaCoCo-<SHA>`. En la ejecución de **Android CI**, descarga el artefacto
+desde **Artifacts**, descomprímelo y abre `domain/html/index.html` o `presentation/html/index.html`.
+
+Con Android SDK y JDK configurados, el mismo informe se puede generar en Windows sin abrir
+Android Studio.
+
+```powershell
+.\gradlew.bat jacocoCoverageReport
+```
+
+Los informes se guardan en `build/reports/jacoco/domain` y `build/reports/jacoco/presentation`.
+La cobertura de presentación mide los ViewModels de autenticación y pedidos y sus estados.
+Las pruebas de Compose, Room y Keystore se ejecutan por separado con `connectedDebugAndroidTest`
+en un emulador o dispositivo Android.
