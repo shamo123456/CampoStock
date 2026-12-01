@@ -56,6 +56,32 @@ para cada cuenta. Puedes configurar `CAMPOSTOCK_SUPABASE_CERTIFICATE_PINS` con h
 SPKI `sha256/...` separadas por comas para el host configurado. Deja las contraseñas y
 las claves administrativas fuera del repositorio.
 
+## Base de datos de inventario y pedidos
+
+Con las tres cuentas listas, abre **SQL Editor → New query** en el proyecto de demostración.
+Copia el contenido completo de la [migración de inventario y pedidos](supabase/migrations/20261130150000_inventario_y_pedidos.sql)
+y ejecútalo una vez. La migración crea las tablas, los permisos por rol y los datos de ejemplo.
+La aplicación de la migración en el panel se realiza con la cuenta propietaria del proyecto.
+
+Verifica el resultado en una consulta nueva.
+
+```sql
+select
+    (select count(*) from public.products) as productos,
+    (select count(*) from public.customers) as clientes,
+    (select count(*) from public.orders) as pedidos;
+```
+
+En un proyecto recién preparado, el resultado es **6 productos, 3 clientes y 0 pedidos**.
+El vendedor consulta sus propios pedidos y el supervisor y administrador consultan el
+historial. Las escrituras se realizan mediante funciones de la API. Solo el supervisor decide
+pedidos y solo el administrador ajusta stock. Reintentar un envío con el mismo ID y contenido
+reutiliza el pedido registrado. Repetir una aprobación no vuelve a descontar inventario.
+
+La [prueba SQL](supabase/tests/inventario_y_pedidos.sql) usa datos de prueba dentro de una
+transacción que se revierte. La app conectará estas operaciones y la cola offline en la
+siguiente etapa.
+
 ## Pruebas
 
 GitHub Actions ejecuta `:core:domain:test` y `testDebugUnitTest`. Con un emulador o dispositivo
