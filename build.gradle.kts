@@ -1,4 +1,5 @@
 import org.gradle.testing.jacoco.plugins.JacocoPluginExtension
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
 plugins {
@@ -39,8 +40,17 @@ fun registerCoverageReport(
     group = "verification"
     description = "Generates JaCoCo coverage for $reportName."
     dependsOn(modules.keys.map { "${it.path}:$testTaskName" })
+    // Android Gradle Plugin can replace the default JaCoCo destination.
     executionData.from(
-        modules.keys.map { it.layout.buildDirectory.file("jacoco/$testTaskName.exec") }
+        modules.keys.map { module ->
+            providers.provider {
+                val testTask = module.tasks.named<Test>(testTaskName).get()
+                val jacoco = testTask.extensions.getByType<JacocoTaskExtension>()
+                requireNotNull(jacoco.destinationFile) {
+                    "No JaCoCo destination file configured for ${testTask.path}."
+                }
+            }
+        }
     )
     val classesByModule = modules.entries.associate { (module, patterns) ->
         module.path to module.layout.buildDirectory.dir(kotlinClassesPath).map { directory ->
