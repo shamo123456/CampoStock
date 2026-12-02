@@ -326,9 +326,10 @@ private fun WorkspaceSyncBar(
     failedOrders: Int,
     onRefresh: () -> Unit
 ) {
-    val label = when {
+    val message = sync.message
+    val label: String = when {
         sync.refreshing -> "Actualizando datos…"
-        sync.message != null -> sync.message
+        message != null -> message
         failedOrders > 0 -> "Envíos pendientes de revisión: $failedOrders"
         queuedOrders > 0 -> "Pedidos por enviar: $queuedOrders"
         else -> "Datos de Supabase"
