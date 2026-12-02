@@ -11,12 +11,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.campostock.domain.auth.AuthAccount
 import com.campostock.domain.auth.AuthRepository
 import com.campostock.domain.auth.AuthResult
 import com.campostock.domain.auth.AuthState
 import com.campostock.domain.model.UserRole
+import com.campostock.feature.auth.AuthViewModel
+import com.campostock.feature.auth.SignInScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.junit.Rule
@@ -56,7 +60,9 @@ class SignInScreenTest {
     }
 
     private fun showSignIn() {
-        val factory = AuthViewModel.Factory(DemoAuthRepository())
+        val factory = viewModelFactory {
+            initializer { AuthViewModel(DemoAuthRepository()) }
+        }
         compose.setContent {
             val auth: AuthViewModel = viewModel(factory = factory)
             val form by auth.form.collectAsStateWithLifecycle()

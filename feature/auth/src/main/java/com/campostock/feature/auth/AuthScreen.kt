@@ -1,4 +1,4 @@
-package com.campostock.app
+package com.campostock.feature.auth
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +32,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun SignInScreen(form: AuthFormState, onSubmit: (String, String) -> Unit) {
+fun SignInScreen(form: AuthFormState, onSubmit: (String, String) -> Unit) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -78,7 +78,7 @@ internal fun SignInScreen(form: AuthFormState, onSubmit: (String, String) -> Uni
 }
 
 @Composable
-internal fun AuthStartupScreen(message: String? = null, onRetry: (() -> Unit)? = null) {
+fun AuthStartupScreen(message: String? = null, onRetry: (() -> Unit)? = null) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),

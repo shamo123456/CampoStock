@@ -1,9 +1,7 @@
-package com.campostock.app
+package com.campostock.feature.orders
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.campostock.app.sync.ConnectedWorkspace
-import com.campostock.app.sync.syncMessage
 import com.campostock.domain.model.Customer
 import com.campostock.domain.model.Order
 import com.campostock.domain.model.OrderLine
@@ -31,14 +29,14 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-internal class CampoStockViewModel(
+class OrdersViewModel(
     private val inventoryRepository: InventoryRepository,
     ordersRepository: OrdersRepository,
     seedData: suspend () -> Unit,
     initialRole: UserRole,
     private val sellerName: String,
     private val closeDatabase: () -> Unit,
-    private val connectedWorkspace: ConnectedWorkspace? = null
+    private val connectedWorkspace: OrderWorkspace? = null
 ) : ViewModel() {
     data class CartLine(val product: Product, val quantity: Int)
 
@@ -73,9 +71,9 @@ internal class CampoStockViewModel(
     val orderActions: StateFlow<OrderActionsUiState> = _orderActions.asStateFlow()
 
     val isConnected = connectedWorkspace != null
-    val customers = (connectedWorkspace?.local?.customers ?: flowOf(emptyList()))
+    val customers = (connectedWorkspace?.customers ?: flowOf(emptyList()))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val outboxErrors = (connectedWorkspace?.local?.outboxErrors ?: flowOf(emptyMap()))
+    val outboxErrors = (connectedWorkspace?.outboxErrors ?: flowOf(emptyMap()))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val _sync = MutableStateFlow(SyncUiState(refreshing = isConnected))
@@ -275,7 +273,7 @@ internal class CampoStockViewModel(
         }
     }
 
-    private suspend fun refreshConnectedData(workspace: ConnectedWorkspace) {
+    private suspend fun refreshConnectedData(workspace: OrderWorkspace) {
         _sync.value = SyncUiState(refreshing = true)
         val schedulingMessage = try {
             workspace.schedulePending()

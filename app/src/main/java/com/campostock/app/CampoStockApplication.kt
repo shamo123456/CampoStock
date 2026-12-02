@@ -5,9 +5,19 @@ import com.campostock.network.SupabaseAuthRepository
 import com.campostock.security.EncryptedSessionStore
 import okhttp3.CertificatePinner
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
 
 class CampoStockApplication : Application() {
     internal val authentication by lazy { configureAuthentication() }
+
+    override fun onCreate() {
+        super.onCreate()
+        startKoin {
+            androidContext(this@CampoStockApplication)
+            modules(campoStockModule)
+        }
+    }
 
     private fun configureAuthentication(): AuthenticationSetup {
         val url = BuildConfig.SUPABASE_URL.trim()
