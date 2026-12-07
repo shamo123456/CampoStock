@@ -19,6 +19,7 @@ import com.google.gson.stream.MalformedJsonException
 import java.io.IOException
 import java.time.DateTimeException
 import java.time.Instant
+import java.time.OffsetDateTime
 import javax.net.ssl.SSLException
 import retrofit2.Response
 
@@ -254,9 +255,16 @@ private fun orderStatus(value: String?): OrderStatus = when (value) {
 }
 
 private fun timestamp(value: String): Long = try {
-    Instant.parse(value).toEpochMilli()
+    val normalized = value
+        .replace(' ', 'T')
+        .replace(Regex("([+-]\\d{2})(\\d{2})$"), "$1:$2")
+        .replace(Regex("([+-]\\d{2})$"), "$1:00")
+    OffsetDateTime.parse(normalized).toInstant().toEpochMilli()
 } catch (_: DateTimeException) {
-    invalidResponse()
+    throw WorkspaceRequestException(
+        WorkspaceFailure.UNEXPECTED,
+        detail = "Formato de fecha no reconocido en created_at: [$value]"
+    )
 } catch (_: ArithmeticException) {
     invalidResponse()
 }
