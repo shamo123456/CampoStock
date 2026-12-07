@@ -36,6 +36,5 @@ enum class WorkspaceFailure {
 
 class WorkspaceRequestException(
     val kind: WorkspaceFailure,
-    val stock: OrderWriteResult.InsufficientStock? = null,
-    detail: String? = null
-) : Exception(detail ?: kind.name)
+    val stock: OrderWriteResult.InsufficientStock? = null
+) : Exception(kind.name)

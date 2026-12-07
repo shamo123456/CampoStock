@@ -261,10 +261,7 @@ private fun timestamp(value: String): Long = try {
         .replace(Regex("([+-]\\d{2})$"), "$1:00")
     OffsetDateTime.parse(normalized).toInstant().toEpochMilli()
 } catch (_: DateTimeException) {
-    throw WorkspaceRequestException(
-        WorkspaceFailure.UNEXPECTED,
-        detail = "Formato de fecha no reconocido en created_at: [$value]"
-    )
+    invalidResponse()
 } catch (_: ArithmeticException) {
     invalidResponse()
 }

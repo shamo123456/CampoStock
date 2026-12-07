@@ -289,10 +289,8 @@ class OrdersViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: WorkspaceRequestException) {
-            android.util.Log.e("CampoStockSync", "Error de Supabase: ${error.kind}", error)
             error.syncMessage("Conexión no disponible. Mostrando datos guardados.")
-        } catch (error: Exception) {
-            android.util.Log.e("CampoStockSync", "Error al procesar la sincronización", error)
+        } catch (_: Exception) {
             "No se pudo actualizar. Mostrando datos guardados."
         }
         _sync.value = SyncUiState(message = message)
